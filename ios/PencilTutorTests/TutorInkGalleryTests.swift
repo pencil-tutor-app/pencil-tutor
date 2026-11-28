@@ -87,7 +87,7 @@ final class TutorInkGalleryTests: XCTestCase {
 
     // MARK: - la-02 written, and a correction at the size of the writing it corrects
 
-    private func writeGalleryPicture(strokes: [PKStroke], studentStrokes: [PKStroke] = [], size: CGSize, title: String, name: String, edgeAt: CGFloat? = nil) throws {
+    private func writeGalleryPicture(strokes: [PKStroke], studentStrokes: [PKStroke] = [], circle: CGRect? = nil, size: CGSize, title: String, name: String, edgeAt: CGFloat? = nil) throws {
         let directory = ProcessInfo.processInfo.environment["TUTOR_INK_GALLERY_DIR"].flatMap { $0.isEmpty ? nil : $0 }
         if let directory { try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true) }
         let format = UIGraphicsImageRendererFormat()
@@ -110,6 +110,12 @@ final class TutorInkGalleryTests: XCTestCase {
                 context.fill(CGRect(x: edgeAt, y: 0, width: 1, height: size.height))
             }
             student?.draw(in: CGRect(origin: .zero, size: size))
+            if let circle {
+                UIColor.systemRed.setStroke()
+                let ring = UIBezierPath(ovalIn: circle)
+                ring.lineWidth = 4
+                ring.stroke()
+            }
             tutor.draw(in: CGRect(origin: .zero, size: size))
             (title as NSString).draw(at: CGPoint(x: 24, y: 14), withAttributes: [.font: UIFont.systemFont(ofSize: 15, weight: .medium), .foregroundColor: UIColor.darkGray])
         }
@@ -164,7 +170,10 @@ final class TutorInkGalleryTests: XCTestCase {
         XCTAssertEqual(tags.count, 3, "x, =, 3")
         let struck = try XCTUnwrap(tags.last)
         let visible = CGRect(x: 0, y: 0, width: 1080, height: 810)
-        let correction = TutorInkFlow.correction(struck: [struck.box], typicalHeight: TutorInkFlow.typicalHeight(of: tags), replacement: "2", penWidth: 6, visible: visible, table: table)
+        let skipped = Set(struck.strokeIDs)
+        let ground = TutorInkGround(strokes: inkStrokes.filter { !skipped.contains($0.id) }.map(\.bounds), circle: line.box.insetBy(dx: -22, dy: -14))
+        let correction = TutorInkFlow.correction(struck: [struck.box], typicalHeight: TutorInkFlow.typicalHeight(of: tags), replacement: "2", penWidth: 6, visible: visible,
+                                                 ground: ground, table: table)
         let replacementHeight = try XCTUnwrap(TutorInkScribe.bounds(of: correction.writing.strokes.map(\.points))).height
         XCTAssertGreaterThanOrEqual(replacementHeight / struck.box.height, 0.8)
         XCTAssertLessThanOrEqual(replacementHeight / struck.box.height, 1.2)
@@ -172,7 +181,32 @@ final class TutorInkGalleryTests: XCTestCase {
         let tutor = correction.plan.strokes.map {
             PenStroke.make(points: $0.points, forces: $0.forces, times: $0.times, ink: teal, width: $0.width > 0 ? $0.width : TutorInkPage.penWidth, createdAt: Date())
         }
-        try writeGalleryPicture(strokes: tutor, studentStrokes: student, size: CGSize(width: 760, height: 380), title: "a correction as tall as the struck ink, in the student's pen width",
-                                name: "tutor-ink-ipad-correction-scale")
+        try writeGalleryPicture(strokes: tutor, studentStrokes: student, circle: ground.circle, size: CGSize(width: 760, height: 380),
+                                title: "a correction as tall as the struck ink, in the student's pen width (\(correction.place.rawValue))", name: "tutor-ink-ipad-correction-scale")
+    }
+
+    /// The page where the "2" written above the struck "3" landed on the "=" of the line above (device QA, 2026-11-29): la-01's planted slip as the case file
+    /// has it (a 32 pt gap between the lines), and the same page with the lines pressed to 4 pt apart. The replacement goes beside the struck ink with an arrow.
+    func testDrawTheCorrectionOnLa01AsPlantedAndOnLinesFourPointsApart() throws {
+        let table = try XCTUnwrap(TutorGlyphTable.bundled)
+        let black = PKInk(.pen, color: .black)
+        let teal = PKInk(.pen, color: TutorInkPage.inkColour)
+        for (gap, name, title) in [(La01Page.plantedGap, "tutor-ink-ipad-correction-la01", "la-01 as planted: the 2 goes beside the struck 3, with an arrow"),
+                                   (CGFloat(4), "tutor-ink-ipad-correction-tight-lines", "lines 4 pt apart: the same, the 2 touches no other stroke")] {
+            let page = try La01Page(gap: gap)
+            let struck = try XCTUnwrap(page.tags.last)
+            let correction = TutorInkFlow.correction(struck: [struck.box], typicalHeight: TutorInkFlow.typicalHeight(of: page.tags), replacement: "2", penWidth: La01Page.pen,
+                                                     visible: CGRect(x: 0, y: 0, width: 1080, height: 810), ground: page.ground(excluding: struck), table: table)
+            XCTAssertNotEqual(correction.place, .above, name)
+            XCTAssertNotNil(correction.arrow, name)
+            XCTAssertGreaterThanOrEqual(page.clearance(of: correction.writing, excluding: struck), 2, name)
+            let student = page.polylines.map {
+                PenStroke.make(points: $0, forces: Array(repeating: 0.8, count: $0.count), times: (0..<$0.count).map { Double($0) * 0.01 }, ink: black, width: La01Page.pen, createdAt: Date())
+            }
+            let tutor = correction.plan.strokes.map {
+                PenStroke.make(points: $0.points, forces: $0.forces, times: $0.times, ink: teal, width: $0.width > 0 ? $0.width : TutorInkPage.penWidth, createdAt: Date())
+            }
+            try writeGalleryPicture(strokes: tutor, studentStrokes: student, circle: page.circle, size: CGSize(width: 520, height: 440), title: title, name: name)
+        }
     }
 }

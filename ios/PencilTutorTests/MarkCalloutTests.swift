@@ -52,6 +52,33 @@ final class MarkCalloutTests: XCTestCase {
         XCTAssertEqual(placed.width, 260)
     }
 
+    /// A correction's replacement sits just outside the circle, where the callout goes (the card is drawn over the tutor's ink): the card starts to the
+    /// right of it instead.
+    func testTheCalloutStartsRightOfACorrectionBesideTheCircleSoItNeverCoversIt() {
+        let usable = CGRect(x: 0, y: 0, width: 1180, height: 820)
+        let circle = CGRect(x: 200, y: 400, width: 300, height: 90)
+        let plain = CalloutPlacement.frame(circle: circle, visible: usable, height: 120)
+        XCTAssertEqual(plain.minX, circle.maxX + 8, accuracy: 0.01)
+        let correction = CGRect(x: 380, y: 410, width: 170, height: 60)   // strike, arrow and replacement, reaching past the circle's right edge
+        let moved = CalloutPlacement.frame(circle: circle, visible: usable, height: 120, avoiding: [correction])
+        XCTAssertGreaterThanOrEqual(moved.minX, correction.maxX + 8)
+        XCTAssertFalse(moved.intersects(correction))
+        XCTAssertGreaterThanOrEqual(moved.width, 200)
+        XCTAssertLessThanOrEqual(moved.maxX, usable.maxX - 2, "still wholly on screen")
+        let elsewhere = CalloutPlacement.frame(circle: circle, visible: usable, height: 120, avoiding: [CGRect(x: 100, y: 100, width: 50, height: 50)])
+        XCTAssertEqual(elsewhere, plain, "ink that is not under the card changes nothing")
+    }
+
+    func testWhenACorrectionLeavesNoRoomBesideTheCircleTheCalloutGoesWhereItWentBefore() {
+        let usable = CGRect(x: 0, y: 0, width: 810, height: 1000)
+        let circle = CGRect(x: 60, y: 400, width: 500, height: 80)
+        let correction = CGRect(x: 500, y: 410, width: 150, height: 60)   // the card would have 150 pt left of it: under the 200 pt minimum
+        let moved = CalloutPlacement.frame(circle: circle, visible: usable, height: 120, avoiding: [correction])
+        XCTAssertGreaterThan(moved.minY, circle.maxY, "the old no-room rule: below the circle")
+        XCTAssertEqual(moved.maxX, usable.maxX - 2, accuracy: 0.5, "against the right edge")
+        XCTAssertEqual(moved.width, 260)
+    }
+
     func testAMarkKeepsItsIdentityAndInkWhenThePageMoves() {
         let ink = InkIdentity(strokes: [InkStroke(id: 0, bounds: CGRect(x: 10, y: 10, width: 100, height: 20),
                                                   createdAt: Date(timeIntervalSinceReferenceDate: 5))])
