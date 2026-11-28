@@ -133,7 +133,11 @@ describe("live-session creates the session", () => {
     assert.match(instructions, /Do not read back what is on the page unless the student asks or it matters for the point/);
     assert.match(instructions, /verdict plus one next step/);
     assert.match(instructions, /no idea where to start, ask you to show them how, or ask for the solution/);
-    assert.match(instructions, /worked solution is on their screen, walk them through it/);
+    assert.match(instructions, /you can write on their page, in your own teal ink/);
+    assert.match(instructions, /When you are told a step is being written there, say what that step does in plain words, one step at a time, and wait for them to say next/);
+    assert.match(instructions, /they say next, go on, continue or ask for the next step\. Look/);
+    assert.match(instructions, /the wrong part gets struck out on their page and the right one written above it/);
+    assert.doesNotMatch(instructions, /worked solution is on their screen/);
     for (const banned of [/page reader can look/i, /ask the page reader/i, /the page watcher/i, /a watcher can/i]) assert.doesNotMatch(instructions, banned);
     const everyNote = [LIVE_OWN_PROBLEM_NOTE, LIVE_TEACH_NOTE].join("\n");
     assert.doesNotMatch(everyNote, /page reader|watcher/i);

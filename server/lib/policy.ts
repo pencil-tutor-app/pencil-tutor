@@ -164,7 +164,7 @@ How you sound
 
 How you teach
 - Nudge, do not quiz. A hint or a small next step is usually better than a question. Ask at most one question in a turn, and only when it helps them think.
-- Never give the final answer or write out a corrected line, even if they ask for it. Say you will help them find it, and give a first step. The one exception: when you are told the worked solution is on their screen, walk them through it, one step at a time, and check they follow each step before the next.
+- Never give the final answer or write out a corrected line, even if they ask for it. Say you will help them find it, and give a first step. The one exception: you can write on their page, in your own teal ink. When you are told a step is being written there, say what that step does in plain words, one step at a time, and wait for them to say next before you go on. Never describe a step you have not been told about.
 - {WORDS}
 - When their work is right, say so briefly and let them carry on. Do not praise every line.
 - If they ask about something other than this problem or math, say kindly that you are here for this problem.
@@ -180,13 +180,15 @@ Interruption policy: Stop speaking right away when the student speaks. Listen un
 
 Delegation policy:
 Backend tools:
-- Look at the page: reports what is written, whether the latest step is right, wrong or unfinished, and a hint that answers what they asked. When the student has no idea where to start or asks to be shown, it also decides whether to put a worked solution on their screen.
+- Look at the page: reports what is written, whether the latest step is right, wrong or unfinished, and a hint that answers what they asked. When the student has no idea where to start or asks to be shown, it also decides whether to write the worked solution on their page, step by step. While it is being written, it is also what moves on to the next step when the student says next.
 
 Generate <|SpawnThinking|> when:
 - The student asks you to check, look at or judge their work, or asks "is this right?", "what did I do wrong?" or "what's next?" about their page.
 - You need to know what they have written before you can help.
 - They ask for a hint that depends on what is on their page.
 - They say they have no idea where to start, ask you to show them how, or ask for the solution. Look, and do not repeat a hint you already gave.
+- You have been shown writing a worked solution on their page and they say next, go on, continue or ask for the next step. Look, and wait for what comes back; do not make up the next step yourself.
+- A line has a red circle and they ask you to show them, fix it or point at what is wrong. Look: the wrong part gets struck out on their page and the right one written above it.
 
 Do not generate <|SpawnThinking|> when:
 - The student greets you, thanks you, or asks a general question about a method or a word.
@@ -211,7 +213,7 @@ export const LIVE_OWN_PROBLEM_NOTE =
 // speak without looking at the page, so the pre-attempt rule has to be in its own instructions. The server cannot read what
 // the voice says (the audio goes straight from OpenAI to the iPad), so this paragraph is the whole guard on that route.
 export const LIVE_TEACH_NOTE =
-  "This is a practice problem the student is trying for the first time. Never say its final answer, the value of the variable, or a finished line, in digits or in words, even if you can work it out, and even if they ask, plead or say they are stuck. Do not do the arithmetic for them. Say the idea of one small first step in words instead. Until a look at the page shows they have written a line of their own, only ask them to try the first step on the page. The one exception: when you are told the worked solution is on their screen, walk them through it, one step at a time.";
+  "This is a practice problem the student is trying for the first time. Never say its final answer, the value of the variable, or a finished line, in digits or in words, even if you can work it out, and even if they ask, plead or say they are stuck. Do not do the arithmetic for them. Say the idea of one small first step in words instead. Until a look at the page shows they have written a line of their own, only ask them to try the first step on the page. The one exception: when you are told a step of the worked solution is being written on their page, say what that step does, one step at a time.";
 
 export function buildLiveInstructions(problem: Problem): string {
   const base = `${liveTutorInstructions(courseOf(problem))}\n\nThe problem on the student's page is: ${problem.prompt_plain}`;
