@@ -513,6 +513,19 @@ def write_rows(text: str, cap_pt: float, max_width: float, prefix: str = "") -> 
             "first_asc": rows[0].box.asc}
 
 
+def write_rows_fitting(text: str, cap_pt: float, max_width: float, prefix: str = "", min_cap: float = 16.0) -> tuple:
+    """write_rows, made smaller when a row that cannot be broken (a wide matrix) is wider than max_width: the whole step is scaled down in
+    proportion, never below min_cap. Returns (result, cap used). A step that is still wider at min_cap is left as it is (it overflows)."""
+    cap = cap_pt
+    result = write_rows(text, cap, max_width, prefix)
+    for _ in range(6):
+        if result["width"] <= max_width + 0.5 or cap <= min_cap:
+            break
+        cap = max(min_cap, cap * max_width / result["width"] * 0.995)
+        result = write_rows(text, cap, max_width, prefix)
+    return result, cap
+
+
 def stroke_paths(result: dict, origin: tuple, slant: float = 0.0) -> list:
     """The polylines of a laid-out step in page points, in writing order. origin is the left end of the first baseline. slant leans the
     writing to the right: each point moves right by slant times its height above its own row's baseline."""

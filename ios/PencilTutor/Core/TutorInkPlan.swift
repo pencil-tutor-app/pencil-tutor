@@ -7,12 +7,15 @@ struct TutorInkStroke: Equatable {
     var points: [CGPoint]
     var forces: [CGFloat]
     var times: [TimeInterval]
+    /// The pen's width for this stroke; 0 means the tutor's normal pen (`TutorInkPage.penWidth`). A correction writes as thick as the
+    /// student's own pen at that spot when that is thicker.
+    var width: CGFloat = 0
 
     var start: TimeInterval { times.first ?? 0 }
     var end: TimeInterval { times.last ?? 0 }
 
     func moved(by shift: CGSize) -> TutorInkStroke {
-        TutorInkStroke(points: points.map { CGPoint(x: $0.x + shift.width, y: $0.y + shift.height) }, forces: forces, times: times)
+        TutorInkStroke(points: points.map { CGPoint(x: $0.x + shift.width, y: $0.y + shift.height) }, forces: forces, times: times, width: width)
     }
 }
 
@@ -24,10 +27,25 @@ struct TutorInkPlan: Equatable {
     var box: CGRect
     var rows: Int
     var fallbacks: [String]
+    /// The cap height the text was laid out at (smaller than asked when a wide matrix had to be made to fit); 0 for a strike.
+    var cap: Double = 0
+    /// True when the ink is wider than the width it was given even at the smallest cap: the page scrolls to show its left end.
+    var overflows = false
 
     func moved(by shift: CGSize) -> TutorInkPlan {
         TutorInkPlan(strokes: strokes.map { $0.moved(by: shift) }, duration: duration, box: box.offsetBy(dx: shift.width, dy: shift.height),
-                     rows: rows, fallbacks: fallbacks)
+                     rows: rows, fallbacks: fallbacks, cap: cap, overflows: overflows)
+    }
+
+    /// The same plan written with a pen of this width.
+    func written(withPenWidth width: CGFloat) -> TutorInkPlan {
+        var copy = self
+        copy.strokes = strokes.map { stroke in
+            var thick = stroke
+            thick.width = width
+            return thick
+        }
+        return copy
     }
 
     var pointCount: Int { strokes.reduce(0) { $0 + $1.points.count } }
@@ -120,20 +138,28 @@ enum TutorInkScribe {
     }
 
     /// A step, an answer or a replacement as strokes. `origin` is the left end of the first baseline.
-    static func plan(text: String, cap: Double, maxWidth: Double, origin: CGPoint, prefix: String = "",
+    /// With `minCap` the step is made smaller, down to that cap, when a row that cannot be broken is wider than `maxWidth`.
+    static func plan(text: String, cap: Double, maxWidth: Double, origin: CGPoint, prefix: String = "", minCap: Double? = nil,
                      table: TutorGlyphTable) -> TutorInkPlan {
-        let rows = TutorInkLayout.writeRows(text, cap: cap, maxWidth: maxWidth, prefix: prefix, table: table)
+        let rows: InkRows
+        var used = cap
+        if let minCap {
+            (rows, used) = TutorInkLayout.writeRowsFitting(text, cap: cap, maxWidth: maxWidth, minCap: minCap, prefix: prefix, table: table)
+        } else {
+            rows = TutorInkLayout.writeRows(text, cap: cap, maxWidth: maxWidth, prefix: prefix, table: table)
+        }
         let paths = penPaths(rows, origin: origin)
         let seconds = duration(forCharacters: text.count + prefix.count)
         let strokes = timed(paths, duration: seconds)
         let box = bounds(of: paths) ?? CGRect(origin: origin, size: .zero)
-        return TutorInkPlan(strokes: strokes, duration: seconds, box: box, rows: rows.rows.count, fallbacks: rows.fallbacks)
+        return TutorInkPlan(strokes: strokes, duration: seconds, box: box, rows: rows.rows.count, fallbacks: rows.fallbacks, cap: used,
+                            overflows: rows.width > maxWidth + 0.5)
     }
 
     /// A pen stroke through each box, leaning a little and wobbling by half a point, so it reads as struck by hand (a wobble of a point or two read as a
     /// scribble on the CI screenshot of the first run). Boxes in page
     /// points; one stroke each, written left to right in the order given.
-    static func strike(through boxes: [CGRect]) -> TutorInkPlan {
+    static func strike(through boxes: [CGRect], penWidth: CGFloat = 0) -> TutorInkPlan {
         var paths: [[CGPoint]] = []
         for box in boxes {
             let left = Double(box.minX) - 6, right = Double(box.maxX) + 6
@@ -145,17 +171,18 @@ enum TutorInkScribe {
         let length = paths.reduce(0.0) { sum, path in sum + zip(path, path.dropFirst()).reduce(0.0) { $0 + hypot(Double($1.1.x - $1.0.x), Double($1.1.y - $1.0.y)) } }
         let seconds = min(maxSeconds, max(0.3, length / 700))
         let strokes = timed(paths, duration: seconds)
-        return TutorInkPlan(strokes: strokes, duration: seconds, box: bounds(of: paths) ?? .zero, rows: 0, fallbacks: [])
+        let plan = TutorInkPlan(strokes: strokes, duration: seconds, box: bounds(of: paths) ?? .zero, rows: 0, fallbacks: [])
+        return penWidth > 0 ? plan.written(withPenWidth: penWidth) : plan
     }
 
     /// Two plans written one after the other: the second starts when the first ends.
     static func sequence(_ first: TutorInkPlan, then second: TutorInkPlan, pause: TimeInterval = 0.15) -> TutorInkPlan {
         let offset = first.duration + pause
         let shifted = second.strokes.map { stroke in
-            TutorInkStroke(points: stroke.points, forces: stroke.forces, times: stroke.times.map { $0 + offset })
+            TutorInkStroke(points: stroke.points, forces: stroke.forces, times: stroke.times.map { $0 + offset }, width: stroke.width)
         }
         return TutorInkPlan(strokes: first.strokes + shifted, duration: offset + second.duration, box: first.box.union(second.box),
-                            rows: first.rows + second.rows, fallbacks: first.fallbacks + second.fallbacks)
+                            rows: first.rows + second.rows, fallbacks: first.fallbacks + second.fallbacks, cap: second.cap, overflows: second.overflows)
     }
 
     static func bounds(of paths: [[CGPoint]]) -> CGRect? {

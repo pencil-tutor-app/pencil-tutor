@@ -122,6 +122,24 @@ enum PageGeometry {
         return abs(target.x - offset.x) < 1 && abs(target.y - offset.y) < 1 ? nil : target
     }
 
+    /// Where to scroll so a line of the tutor's ink is on screen, moving the page as little as possible: down just far enough to show its
+    /// bottom, up just far enough to show its top below the floating card, sideways only if it runs off an edge (a box wider than the screen
+    /// shows its left end). Nil when it already is. Unlike `offsetToReveal` (a mark and its callout) it never re-centres the page: the tutor
+    /// laid the line out to the width of the screen as it was, and a sideways jump would push the end of the line off the other edge.
+    static func offsetToRevealInk(box: CGRect, offset: CGPoint, zoom: CGFloat, viewport: CGSize, contentSize: CGSize,
+                                  topClearance: CGFloat = 0, margin: CGFloat = 24) -> CGPoint? {
+        let z = max(zoom, 0.01)
+        let topInset = topClearance > 0 ? topClearance + cardMargin : margin
+        func place(_ current: CGFloat, low: CGFloat, high: CGFloat) -> CGFloat {
+            if low > high { return high }          // does not fit: show the near end
+            return min(max(current, low), high)
+        }
+        let y = place(offset.y, low: box.maxY * z - viewport.height + margin, high: box.minY * z - topInset)
+        let x = place(offset.x, low: box.maxX * z - viewport.width + margin, high: box.minX * z - margin)
+        let target = clampedOffset(CGPoint(x: x, y: y), contentSize: contentSize, viewport: viewport)
+        return abs(target.x - offset.x) < 1 && abs(target.y - offset.y) < 1 ? nil : target
+    }
+
     static func isUsable(_ rect: CGRect) -> Bool {
         !rect.isNull && !rect.isInfinite && rect.origin.x.isFinite && rect.origin.y.isFinite
             && rect.width.isFinite && rect.height.isFinite

@@ -38,18 +38,25 @@ CASES = [
     {"name": "a character with no glyph", "text": "x ✱ y"},
     {"name": "wrapped prose", "text": "Subtract 3 from both sides, then divide both sides by 2 to isolate x, and check the answer by putting it back into the first equation.", "width": 300},
     {"name": "numbered step", "text": "Divide both sides by 2: x = 4", "prefix": "3."},
+    {"name": "a step with a matrix wraps before the matrix", "text": "R2 → R2 − 2R1 and R3 → R3 − R1: [1 1 1 | 6; 0 −3 −1 | −9; 0 1 −2 | −4]", "prefix": "2.", "width": 800},
+    {"name": "a matrix wider than the line is made smaller, not clipped", "text": "Augmented matrix: [1 1 1 1 1 1 | 6; 2 −1 1 3 4 5 | 3; 1 2 −1 2 3 4 | 2]", "prefix": "1.", "width": 330, "min_cap": 16},
 ]
 
 
 def describe(case: dict) -> dict:
     width = case.get("width", 700)
-    result = ink.write_rows(case["text"], CAP, width, prefix=case.get("prefix", ""))
+    used = CAP
+    if "min_cap" in case:
+        result, used = ink.write_rows_fitting(case["text"], CAP, width, prefix=case.get("prefix", ""), min_cap=case["min_cap"])
+    else:
+        result = ink.write_rows(case["text"], CAP, width, prefix=case.get("prefix", ""))
     paths = ink.stroke_paths(result, (0.0, 0.0))
     pen = ink.pen_paths(result, (0.0, 0.0))
     xs = [x for p in paths for x, _ in p]
     ys = [y for p in paths for _, y in p]
     return {
-        "name": case["name"], "text": case["text"], "prefix": case.get("prefix", ""), "cap": CAP, "max_width": width,
+        "name": case["name"], "text": case["text"], "prefix": case.get("prefix", ""), "cap": CAP, "max_width": width, "min_cap": case.get("min_cap"),
+        "cap_used": round(used, 2),
         "rows": len(result["rows"]), "polylines": len(paths), "points": sum(len(p) for p in paths), "pen_points": sum(len(p) for p in pen),
         "width": round(result["width"], 2), "height": round(result["height"], 2),
         "bbox": [round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2)],

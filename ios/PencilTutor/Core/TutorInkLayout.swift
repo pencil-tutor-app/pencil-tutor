@@ -565,6 +565,21 @@ enum TutorInkLayout {
         return InkRows(rows: rows, fallbacks: pass.fallbacks, width: width, height: last.baseline + last.box.descent, firstAscent: rows[0].box.ascent)
     }
 
+    /// `writeRows`, made smaller when a row that cannot be broken (a wide matrix) is still wider than `maxWidth`: the whole step is scaled
+    /// down in proportion, never below `minCap`. Returns the rows and the cap used. A step still wider at `minCap` is left as it is (it
+    /// overflows, and the page scrolls to show its left end). Ported from `write_rows_fitting` in tools/handwriting/tutor_ink.py.
+    static func writeRowsFitting(_ text: String, cap: Double, maxWidth: Double, minCap: Double, prefix: String = "",
+                                 table: TutorGlyphTable) -> (rows: InkRows, cap: Double) {
+        var used = cap
+        var result = writeRows(text, cap: used, maxWidth: maxWidth, prefix: prefix, table: table)
+        for _ in 0..<6 {
+            if result.width <= maxWidth + 0.5 || used <= minCap { break }
+            used = max(minCap, used * maxWidth / result.width * 0.995)
+            result = writeRows(text, cap: used, maxWidth: maxWidth, prefix: prefix, table: table)
+        }
+        return (result, used)
+    }
+
     /// The step's polylines in page points, in writing order. `origin` is the left end of the first baseline. `slant` leans the writing to
     /// the right: each point moves right by `slant` times its height above its own row's baseline.
     static func paths(_ result: InkRows, origin: CGPoint, slant: Double = 0) -> [[CGPoint]] {
