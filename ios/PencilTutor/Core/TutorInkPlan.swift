@@ -65,6 +65,8 @@ enum TutorInkScribe {
     static let maxSeconds = 8.0
     /// Share of a line's time spent between strokes, with the pen up.
     static let pauseShare = 0.1
+    /// How far a strike runs past each end of the ink it crosses.
+    static let strikeOverhang: CGFloat = 6
 
     static func resample(_ poly: [CGPoint], spacing: Double = spacing) -> [CGPoint] {
         guard poly.count >= 2 else { return poly }
@@ -162,7 +164,7 @@ enum TutorInkScribe {
     static func strike(through boxes: [CGRect], penWidth: CGFloat = 0) -> TutorInkPlan {
         var paths: [[CGPoint]] = []
         for box in boxes {
-            let left = Double(box.minX) - 6, right = Double(box.maxX) + 6
+            let left = Double(box.minX - strikeOverhang), right = Double(box.maxX + strikeOverhang)
             let startY = Double(box.midY) + Double(box.height) * 0.08, endY = Double(box.midY) - Double(box.height) * 0.08
             let raw = [CGPoint(x: left, y: startY), CGPoint(x: right, y: endY)]
             let samples = resample(raw)
@@ -172,6 +174,27 @@ enum TutorInkScribe {
         let seconds = min(maxSeconds, max(0.3, length / 700))
         let strokes = timed(paths, duration: seconds)
         let plan = TutorInkPlan(strokes: strokes, duration: seconds, box: bounds(of: paths) ?? .zero, rows: 0, fallbacks: [])
+        return penWidth > 0 ? plan.written(withPenWidth: penWidth) : plan
+    }
+
+    /// An arrow along `route` (at least two points; the last is the tip): the shaft, then a head of two short strokes leaning back from the tip.
+    /// The head is sized from the pen, so it stays an arrow and not a blot at the student's thick pen. Written fast, like a strike.
+    static func arrow(along route: [CGPoint], penWidth: CGFloat = 0) -> TutorInkPlan {
+        let shaft = smooth(resample(route))
+        guard shaft.count >= 2, let tip = shaft.last else {
+            return TutorInkPlan(strokes: [], duration: 0, box: .zero, rows: 0, fallbacks: [])
+        }
+        let back = shaft[max(0, shaft.count - 4)]
+        let heading = atan2(Double(tip.y - back.y), Double(tip.x - back.x))
+        let length = zip(shaft, shaft.dropFirst()).reduce(0.0) { $0 + hypot(Double($1.1.x - $1.0.x), Double($1.1.y - $1.0.y)) }
+        let headLength = min(max(9, Double(penWidth) * 2.2), length * 0.6)
+        func wing(_ lean: Double) -> CGPoint {
+            CGPoint(x: Double(tip.x) - cos(heading + lean) * headLength, y: Double(tip.y) - sin(heading + lean) * headLength)
+        }
+        let head = resample([wing(Double.pi / 6), tip, wing(-Double.pi / 6)])
+        let paths = [shaft, head]
+        let seconds = min(maxSeconds, max(0.25, (length + 2 * headLength) / 600))
+        let plan = TutorInkPlan(strokes: timed(paths, duration: seconds), duration: seconds, box: bounds(of: paths) ?? .zero, rows: 0, fallbacks: [])
         return penWidth > 0 ? plan.written(withPenWidth: penWidth) : plan
     }
 
