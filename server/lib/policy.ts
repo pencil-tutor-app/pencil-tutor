@@ -237,7 +237,40 @@ Rules:
 export const SHOW_ME_MARKER = "SHOW_ME";
 export const CONSULT_SHOW_ME_RULE = `- When the student's words ask to be shown how, ask for the solution, or say they have no idea where to start, answer with exactly ${SHOW_ME_MARKER} and nothing else (a yes to an offer to show them how counts). Every other question, including "is this right?" and "what's next?", keeps the rules above.`;
 
-export const consultSystem = (showMeOk: boolean): string => (showMeOk ? `${CONSULT_POLICY}\n${CONSULT_SHOW_ME_RULE}` : CONSULT_POLICY);
+// Added only when the request has show_me_ok: true AND tutor_wrote is non-empty (the tutor is writing its steps on the page, so "next" means
+// "write the next one"). Without written steps there is nothing to advance, so the rule is never offered then (docs/tutor-ink-plan.md).
+export const SHOW_ME_NEXT_MARKER = "SHOW_ME_NEXT";
+export const CONSULT_SHOW_ME_NEXT_RULE = `- The tutor is writing a worked solution on the student's page (see the lines the tutor has already written). When the student's words ask for the next step (next, go on, continue, keep going, okay next, what comes next on the page), answer with exactly ${SHOW_ME_NEXT_MARKER} and nothing else; this one case overrides the "what's next?" line above. Every other question keeps the rules above.`;
+
+export function consultSystem(showMeOk: boolean, tutorWrote = false): string {
+  const rules = [CONSULT_POLICY, ...(showMeOk ? [CONSULT_SHOW_ME_RULE] : []), ...(showMeOk && tutorWrote ? [CONSULT_SHOW_ME_NEXT_RULE] : [])];
+  return rules.join("\n");
+}
+
+// What the tutor has written on the student's page in its own ink (the iPad's tutor layer; snapshots to the watcher never hold it).
+// The app sends every tutor line currently on the page, numbered stably, so "your second line" has something to point at.
+export const MAX_TUTOR_WROTE = 24;
+export const TutorWroteSchema = z
+  .array(z.object({ n: z.number().int().min(1).max(99), kind: z.enum(["step", "answer", "correction"]), text: z.string().max(200) }))
+  .max(MAX_TUTOR_WROTE);
+export type TutorWroteLine = z.infer<typeof TutorWroteSchema>[number];
+
+// Counts for the log line. The text is never logged.
+export const tutorWroteFields = (lines: TutorWroteLine[]) => ({ tutor_wrote_lines: lines.length, tutor_wrote_chars: lines.reduce((sum, l) => sum + l.text.length, 0) });
+
+export const TUTOR_WROTE_HEADING =
+  "What the tutor has already written on the student's page, in teal ink (not the student's work; the student may say 'your second line' meaning these):";
+
+// The block after the reference block; empty when the tutor has written nothing.
+export function tutorWroteBlock(lines: TutorWroteLine[] | undefined): string[] {
+  if (!lines?.length) return [];
+  return [TUTOR_WROTE_HEADING, ...lines.map((l) => `- tutor line ${l.n} (${l.kind}): ${l.text}`), ""];
+}
+
+// When the tutor chose to show its work the answer is already visible on the page, so the practice pre-attempt note does not apply
+// (and the handlers skip guardSpokenAnswer). Otherwise a practice problem keeps both layers.
+const attemptNoteUnlessShown = (problem: Problem, attempted: boolean | undefined, tutorWrote: TutorWroteLine[] | undefined): string[] =>
+  tutorWrote?.length ? [] : attemptNote(problem, attempted);
 
 // One earlier turn of a spoken conversation (ask, consult and teach follow-ups share the shape): at most 8 of them, 400 characters each.
 export const MAX_TURNS = 8;
@@ -263,11 +296,12 @@ export function attemptNote(problem: Problem, attempted: boolean | undefined): s
   return [attempted === true ? AFTER_ATTEMPT_NOTE : PRE_ATTEMPT_NOTE, ""];
 }
 
-export function buildConsultPrompt(args: { problem: Problem; question: string; recent: ConsultTurn[]; attempted?: boolean }): string {
+export function buildConsultPrompt(args: { problem: Problem; question: string; recent: ConsultTurn[]; attempted?: boolean; tutorWrote?: TutorWroteLine[] }): string {
   return [
     referenceBlock(args.problem),
     "",
-    ...attemptNote(args.problem, args.attempted),
+    ...tutorWroteBlock(args.tutorWrote),
+    ...attemptNoteUnlessShown(args.problem, args.attempted, args.tutorWrote),
     conversationBlock(args.recent),
     "",
     `The student just said: ${args.question}`,
@@ -276,11 +310,12 @@ export function buildConsultPrompt(args: { problem: Problem; question: string; r
   ].join("\n");
 }
 
-export function buildAskPrompt(args: { problem: Problem; transcript: string; recent?: ConsultTurn[]; attempted?: boolean }): string {
+export function buildAskPrompt(args: { problem: Problem; transcript: string; recent?: ConsultTurn[]; attempted?: boolean; tutorWrote?: TutorWroteLine[] }): string {
   return [
     referenceBlock(args.problem),
     "",
-    ...attemptNote(args.problem, args.attempted),
+    ...tutorWroteBlock(args.tutorWrote),
+    ...attemptNoteUnlessShown(args.problem, args.attempted, args.tutorWrote),
     ...(args.recent?.length ? [conversationBlock(args.recent), ""] : []),
     `The student asked: ${args.transcript}`,
     "",

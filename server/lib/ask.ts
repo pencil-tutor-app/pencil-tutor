@@ -4,7 +4,7 @@ import { configForLevel, defaultDeps, gate, issueReason, meterActivity, type Dep
 import { RequestCtx, readJson } from "./http.js";
 import { checkImage } from "./image.js";
 import { runAskModel, runTranscription } from "./models.js";
-import { buildAskPrompt, MAX_TURNS, TurnSchema } from "./policy.js";
+import { buildAskPrompt, MAX_TURNS, tutorWroteFields, TurnSchema, TutorWroteSchema } from "./policy.js";
 import { levelOf, problemFields } from "./problems.js";
 import { afterQuestion } from "./record/runtime.js";
 import { guardSpokenAnswer } from "./spoken.js";
@@ -26,6 +26,8 @@ const AskRequestSchema = z.object({
   attempted: z.boolean().optional(),
   // The conversation so far (at most 8 turns), so a spoken question can follow the one before it.
   recent: z.array(TurnSchema).max(MAX_TURNS).default([]),
+  // Every tutor line currently written on the page in the tutor's own ink (numbered stably); see consult.ts.
+  tutor_wrote: TutorWroteSchema.optional(),
   drawing_revision: z.number().int().nonnegative().optional(),
   audio_base64: z.string().min(1),
   image_png_base64: z.string().min(1),
@@ -52,6 +54,8 @@ export async function handleAsk(request: Request, deps: Deps = defaultDeps()): P
     return ctx.fail(422, "invalid_image", image.reason, `invalid_image:${image.reason}`);
   }
   ctx.note({ image_bytes: image.image.bytes, recent_turns: req.recent.length });
+  const tutorWrote = req.tutor_wrote ?? [];
+  if (req.tutor_wrote) ctx.note(tutorWroteFields(tutorWrote));
 
   const audio = Buffer.from(req.audio_base64, "base64");
   ctx.note({ audio_bytes: audio.length });
@@ -96,12 +100,17 @@ export async function handleAsk(request: Request, deps: Deps = defaultDeps()): P
   const answered = await runAskModel({
     model: deps.models.language(askCfg, picked.key),
     cfg: askCfg,
-    promptText: buildAskPrompt({ problem, transcript: heard.text, recent: req.recent, attempted: req.attempted }),
+    promptText: buildAskPrompt({ problem, transcript: heard.text, recent: req.recent, attempted: req.attempted, tutorWrote }),
     image: image.image,
   });
   if (answered.kind === "failed") return ctx.fail(answered.status, answered.error, answered.label, `${answered.error}:${answered.label}`);
   ctx.note(usageFields(answered.usage));
   if (!answered.text) return done(heard.text, NO_ANSWER_TEXT, askCfg.model, "empty_answer");
+  // The tutor wrote its work on the page, so the answer is already visible there: nothing to guard (logged, so a skipped guard is never silent).
+  if (tutorWrote.length > 0) {
+    ctx.note({ answer_guard: "skipped_tutor_wrote" });
+    return done(heard.text, answered.text, askCfg.model, "answered");
+  }
   const guarded = guardSpokenAnswer(problem, answered.text);
   if (guarded.withheld) {
     ctx.note({ answer_withheld: true });
