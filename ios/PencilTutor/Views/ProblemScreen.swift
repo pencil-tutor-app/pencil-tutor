@@ -69,7 +69,7 @@ private struct ProblemPage: View {
             // The tutor's own writing: a second canvas, no touches, that follows the page exactly (never inside the student's drawing).
             TutorInkLayer(ink: session.tutorInk, viewport: session.viewport)
                 .ignoresSafeArea()
-            MarksOverlay(marks: session.marks, viewport: session.viewport, onNotAMistake: { session.markNotAMistake($0) })
+            MarksLayer(session: session, ink: session.tutorInk)
                 .ignoresSafeArea()
             chrome
             if let lesson {
@@ -427,6 +427,17 @@ private struct TutorInkClearButton: View {
             .accessibilityLabel("Clear tutor ink")
             .accessibilityIdentifier("clearTutorInkButton")
         }
+    }
+}
+
+/// The tutor's red marks, kept off the tutor's own corrections: the callout card moves right of a correction's ink (an arrow and a replacement
+/// may sit just outside the circle), so it never covers what the tutor wrote. It watches the tutor's page so it moves when a correction starts.
+private struct MarksLayer: View {
+    @ObservedObject var session: TutorSession
+    @ObservedObject var ink: TutorInkPage
+
+    var body: some View {
+        MarksOverlay(marks: session.marks, viewport: session.viewport, keepClear: ink.correctionBoxes, onNotAMistake: { session.markNotAMistake($0) })
     }
 }
 
