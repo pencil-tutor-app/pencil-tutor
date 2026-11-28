@@ -1159,12 +1159,15 @@ final class TutorSession: ObservableObject {
     /// Where the next step goes: from the top of a blank page; otherwise under the student's last line, left-aligned with it; under
     /// the tutor's own last line when it has written before. The point is the left end of the first baseline, in page points.
     private func nextTutorOrigin(cap: CGFloat) -> CGPoint {
-        guard let canvas else { return CGPoint(x: PageGeometry.homeReserve + 80, y: PageGeometry.homeReserve + cap * 2.4) }
+        // The first line goes below the floating card and the action pill (about 130 pt from the page's origin, as the synthetic hands in
+        // tools/handwriting start theirs), so the pill never covers it.
+        let blankPage = CGPoint(x: PageGeometry.homeReserve + 80, y: PageGeometry.homeReserve + 130)
+        guard let canvas else { return blankPage }
         let student = grouper.group(Self.inkStrokes(from: canvas.drawing)).filter { !$0.isSideCalculation }
         let solutionLeft = tutorInk.lines.first { $0.kind != .correction }?.plan.box.minX
         let left = solutionLeft ?? student.map { $0.box.minX }.min() ?? (PageGeometry.homeReserve + 80)
         let bottom = [tutorInk.bounds?.maxY, student.map { $0.box.maxY }.max()].compactMap { $0 }.max()
-        return CGPoint(x: left, y: bottom.map { $0 + cap * 1.7 } ?? (PageGeometry.homeReserve + cap * 2.4))
+        return CGPoint(x: left, y: bottom.map { $0 + cap * 1.7 } ?? blankPage.y)
     }
 
     /// How wide a line of the tutor's writing may be from `left`: to the right edge of what is on screen, so a step wraps instead of

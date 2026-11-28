@@ -130,7 +130,8 @@ enum TutorInkScribe {
         return TutorInkPlan(strokes: strokes, duration: seconds, box: box, rows: rows.rows.count, fallbacks: rows.fallbacks)
     }
 
-    /// A pen stroke through each box, leaning a little and wobbling by a point or two, so it reads as struck by hand. Boxes in page
+    /// A pen stroke through each box, leaning a little and wobbling by half a point, so it reads as struck by hand (a wobble of a point or two read as a
+    /// scribble on the CI screenshot of the first run). Boxes in page
     /// points; one stroke each, written left to right in the order given.
     static func strike(through boxes: [CGRect]) -> TutorInkPlan {
         var paths: [[CGPoint]] = []
@@ -139,7 +140,7 @@ enum TutorInkScribe {
             let startY = Double(box.midY) + Double(box.height) * 0.08, endY = Double(box.midY) - Double(box.height) * 0.08
             let raw = [CGPoint(x: left, y: startY), CGPoint(x: right, y: endY)]
             let samples = resample(raw)
-            paths.append(samples.enumerated().map { k, p in CGPoint(x: p.x, y: p.y + 1.2 * CGFloat(sin(Double(k) * 0.9))) })
+            paths.append(samples.enumerated().map { k, p in CGPoint(x: p.x, y: p.y + 0.6 * CGFloat(sin(Double(k) * 0.3))) })
         }
         let length = paths.reduce(0.0) { sum, path in sum + zip(path, path.dropFirst()).reduce(0.0) { $0 + hypot(Double($1.1.x - $1.0.x), Double($1.1.y - $1.0.y)) } }
         let seconds = min(maxSeconds, max(0.3, length / 700))
