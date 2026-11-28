@@ -18,7 +18,8 @@ enum TutorInkFlow {
     static let minimumCap = 16.0
     /// The largest a replacement is made, however tall the struck ink is.
     static let maximumCorrectionCap = 96.0
-    /// Between the struck ink and the bottom of the replacement written above it.
+    /// Between the struck ink and the bottom of the replacement written above it, not counting the pen: the strokes are `penWidth` thick, so the
+    /// gap that is left between the two inks is this much (a gallery picture showed a 6 pt pen's "2" touching the top of the struck "3").
     static let correctionGap: CGFloat = 4
 
     /// The top of the next line's ink: below `previousBottom` plus a gap, or `firstTop` when nothing is on the page.
@@ -77,7 +78,7 @@ enum TutorInkFlow {
             writing = write(cap)
         }
         // Just above the struck ink, its left edge over the struck ink's left edge (the slant would otherwise start it a few points to the right).
-        let above = (union.minY - correctionGap) - writing.box.maxY
+        let above = (union.minY - correctionGap - penWidth) - writing.box.maxY
         let aligned = union.minX - writing.box.minX
         let placed = writing.moved(by: CGSize(width: aligned, height: above)).written(withPenWidth: penWidth)
         let strike = TutorInkScribe.strike(through: struck, penWidth: penWidth)
