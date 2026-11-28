@@ -1001,7 +1001,8 @@ final class TutorSession: ObservableObject {
         showMeTask = Task { [weak self] in
             guard let self else { return }
             let outcome = await self.showMe.open(source: source)
-            guard !self.stopped else { return }
+            // Cleared (or left) while the solution was being fetched: nothing is written.
+            guard !self.stopped, !Task.isCancelled else { return }
             switch outcome {
             case .ready:
                 await self.writeNextItem(source: source.rawValue, delegation: nil)
@@ -1102,9 +1103,11 @@ final class TutorSession: ObservableObject {
             await writeNextItem(source: "voice", delegation: (session, delegation.id))
             label = "writing"
         case .notChecked:
+            setStatus(LiveContext.showMeNotCheckedCaption, seconds: 12)
             session.answerDelegation(id: delegation.id, text: LiveContext.showMeNotChecked)
             label = "not_checked"
-        case .failed:
+        case .failed(let message):
+            setStatus(message, seconds: 12)
             session.answerDelegation(id: delegation.id, text: LiveContext.showMeFailed)
             label = "failed"
         case .stopped:

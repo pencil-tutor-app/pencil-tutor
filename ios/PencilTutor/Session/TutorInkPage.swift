@@ -99,15 +99,18 @@ final class TutorInkPage: ObservableObject {
         let clock = ContinuousClock()
         let began = clock.now
         let createdAt = Date()
+        var finishNow = false
         while true {
             guard mine == generation, let current = lines.first(where: { $0.id == number }) else { return .interrupted }
-            let elapsed = min(current.plan.duration, Double((clock.now - began) / .milliseconds(1)) / 1000 * timeScale)
+            let elapsed = finishNow ? current.plan.duration : min(current.plan.duration, Double((clock.now - began) / .milliseconds(1)) / 1000 * timeScale)
             drawing = PKDrawing(strokes: strokesOfFinishedLines(except: number) + strokes(of: current.plan, upTo: elapsed, createdAt: createdAt))
             if elapsed >= current.plan.duration {
                 finished[number] = strokes(of: current.plan, upTo: .infinity, createdAt: createdAt)
                 break
             }
             try? await Task.sleep(for: .milliseconds(33))
+            // A cancelled task would spin through the rest of the line without waiting: put the line down at once instead.
+            if Task.isCancelled { finishNow = true }
         }
         activeID = nil
         isWriting = false
