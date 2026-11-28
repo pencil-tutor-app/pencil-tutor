@@ -103,7 +103,7 @@ final class ShowMeUITests: XCTestCase {
         screenshot("63-the-whole-solution-written")
 
         let clear = element(app, "clearTutorInkButton")
-        XCTAssertTrue(clear.exists)
+        XCTAssertTrue(clear.exists, "Clear tutor ink is in the pill once the tutor has written")
         XCTAssertGreaterThanOrEqual(clear.frame.height, 43.5)
 
         tryOne.tap()
@@ -131,11 +131,11 @@ final class ShowMeUITests: XCTestCase {
         element(app, "showMeHowButton").tap()
         XCTAssertTrue(waitForTutorInk(app, containing: "lines=1"))
         let clear = element(app, "clearTutorInkButton")
-        XCTAssertTrue(clear.isEnabled)
+        XCTAssertTrue(clear.waitForExistence(timeout: 5), "Clear tutor ink is in the pill while the tutor has ink on the page")
         clear.tap()
         XCTAssertTrue(waitForTutorInk(app, containing: "lines=0", timeout: 10), "everything comes off: \(tutorInkValue(app))")
         XCTAssertFalse(element(app, "showMeNextButton").exists, "nothing is being shown any more")
-        XCTAssertFalse(clear.isEnabled, "and there is nothing left to clear")
+        XCTAssertFalse(element(app, "clearTutorInkButton").exists, "and the button goes with the ink")
         element(app, "showMeHowButton").tap()
         XCTAssertTrue(waitForTutorInk(app, containing: "lines=1"), "Show me how starts again from the first step: \(tutorInkValue(app))")
     }

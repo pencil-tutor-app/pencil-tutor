@@ -411,19 +411,22 @@ private struct ShowMeFollowUps: View {
     }
 }
 
-/// "Clear tutor ink": one button that takes everything the tutor wrote off the page. Greyed out while there is none.
+/// "Clear tutor ink": one button that takes everything the tutor wrote off the page. It is in the pill only while the tutor has ink on the
+/// page, so the pill is exactly as wide as before until then (a wider pill in portrait ran into the tool rail, caught by
+/// testFloatingChromeFitsInPortraitAndLandscape on CI run 46170354319).
 private struct TutorInkClearButton: View {
     @ObservedObject var ink: TutorInkPage
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            PillIconLabel(symbol: "pencil.slash", tint: .primary)
+        if !ink.isEmpty {
+            Button(action: action) {
+                PillIconLabel(symbol: "pencil.slash", tint: .primary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Clear tutor ink")
+            .accessibilityIdentifier("clearTutorInkButton")
         }
-        .buttonStyle(.plain)
-        .disabled(ink.isEmpty)
-        .accessibilityLabel("Clear tutor ink")
-        .accessibilityIdentifier("clearTutorInkButton")
     }
 }
 
