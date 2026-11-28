@@ -303,7 +303,6 @@ class Layout:
         if g is None:
             self.fallbacks.append("glyph_missing")
             w = 10 * s
-            top, bottom = -0.62 * self.cap * s / self.s, 0.0
             return Box([[[(1.5 * s, -12 * s), (w - 1.5 * s, -12 * s), (w - 1.5 * s, 0.0), (1.5 * s, 0.0), (1.5 * s, -12 * s)]]], w + 3 * s)
         left, right = g["w"]
         polys = [[((x - left) * s, (y - self.base_y) * s) for x, y in line] for line in g["s"] if len(line) > 1]
@@ -482,8 +481,9 @@ def write_rows(text: str, cap_pt: float, max_width: float, prefix: str = "") -> 
     line_toks: list = []
     line_w = 0.0
     avail = max(max_width - indent, cap_pt * 4)
+    measure = Layout(cap_pt)     # measuring a word must not count its missing glyphs twice
     for word in words_of(toks):
-        probe = layout.row(word)
+        probe = measure.row(word)
         if line_toks and line_w + probe.w > avail + 0.001:
             rows_boxes.append(layout.row(line_toks))
             line_toks, line_w = [], 0.0
@@ -513,12 +513,50 @@ def write_rows(text: str, cap_pt: float, max_width: float, prefix: str = "") -> 
             "first_asc": rows[0].box.asc}
 
 
-def stroke_paths(result: dict, origin: tuple) -> list:
-    """The polylines of a laid-out step in page points, in writing order. origin is the left end of the first baseline."""
+def stroke_paths(result: dict, origin: tuple, slant: float = 0.0) -> list:
+    """The polylines of a laid-out step in page points, in writing order. origin is the left end of the first baseline. slant leans the
+    writing to the right: each point moves right by slant times its height above its own row's baseline."""
     ox, oy = origin
     paths = []
     for row in result["rows"]:
         for unit in row.box.units:
             for poly in unit:
-                paths.append([(ox + row.x + x, oy + row.baseline + y) for x, y in poly])
+                paths.append([(ox + row.x + x - y * slant, oy + row.baseline + y) for x, y in poly])
     return paths
+
+
+PEN_SLANT = 0.10
+PEN_SPACING = 2.6
+
+
+def resample(poly: list, spacing: float = PEN_SPACING) -> list:
+    """Points every `spacing` along the path (and its end), the way the iPad turns a polyline into pen samples."""
+    if len(poly) < 2:
+        return list(poly)
+    out = [poly[0]]
+    carry = 0.0
+    for a, b in zip(poly, poly[1:]):
+        seg = math.dist(a, b)
+        if seg == 0:
+            continue
+        d = spacing - carry
+        while d <= seg:
+            f = d / seg
+            out.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+            d += spacing
+        carry = seg - (d - spacing)
+    if math.dist(out[-1], poly[-1]) > 0.4:
+        out.append(poly[-1])
+    return out
+
+
+def smooth(points: list) -> list:
+    """One three-point average pass, ends fixed: rounds the Hershey corners a little."""
+    if len(points) < 3:
+        return list(points)
+    return [points[0]] + [((a[0] + 2 * b[0] + c[0]) / 4, (a[1] + 2 * b[1] + c[1]) / 4) for a, b, c in zip(points, points[1:], points[2:])] + [points[-1]]
+
+
+def pen_paths(result: dict, origin: tuple, slant: float = PEN_SLANT) -> list:
+    """What the iPad writes: the step's polylines leaned, resampled and lightly smoothed."""
+    return [smooth(resample(path)) for path in stroke_paths(result, origin, slant)]

@@ -26,46 +26,8 @@ TEAL = (0, 128, 128)
 GREY = (150, 150, 150)
 CAP = 24.0
 WIDTH = 900.0
-SLANT = 0.10
 SCALE = 1.5          # output pixels per page point
 LINE_GAP = 26.0
-
-
-def smooth(points: list) -> list:
-    if len(points) < 3:
-        return points
-    return [points[0]] + [((a[0] + 2 * b[0] + c[0]) / 4, (a[1] + 2 * b[1] + c[1]) / 4) for a, b, c in zip(points, points[1:], points[2:])] + [points[-1]]
-
-
-def resample(poly: list, spacing: float = 2.6) -> list:
-    import math
-    if len(poly) < 2:
-        return list(poly)
-    out = [poly[0]]
-    carry = 0.0
-    for a, b in zip(poly, poly[1:]):
-        seg = math.dist(a, b)
-        if seg == 0:
-            continue
-        d = spacing - carry
-        while d <= seg:
-            f = d / seg
-            out.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
-            d += spacing
-        carry = seg - (d - spacing)
-    if math.dist(out[-1], poly[-1]) > 0.4:
-        out.append(poly[-1])
-    return out
-
-
-def pen_paths(result: dict, origin: tuple) -> list:
-    """Page-point polylines with the tutor's slant, resampled and lightly smoothed (what the iPad turns into strokes)."""
-    paths = []
-    ox, oy = origin
-    for path in ink.stroke_paths(result, (ox, oy)):
-        slanted = [(x - (y - oy) * SLANT, y) for x, y in path]
-        paths.append(smooth(resample(slanted)))
-    return paths
 
 
 def render(items: list, out_path: str, title: str) -> tuple:
@@ -86,7 +48,7 @@ def render(items: list, out_path: str, title: str) -> tuple:
         label_result = ink.write_rows(label, 9.0, WIDTH, prefix="")
         for path in ink.stroke_paths(label_result, (24, top - result["first_asc"] - 14)):
             label_paths.append([(x * SCALE, yy * SCALE) for x, yy in path])
-        for path in pen_paths(result, (40, top)):
+        for path in ink.pen_paths(result, (40, top)):
             ink_paths.append([(x * SCALE, yy * SCALE) for x, yy in path])
     title_result = ink.write_rows(title, 11.0, WIDTH, prefix="")
     title_paths = [[(x * SCALE, yy * SCALE) for x, yy in p] for p in ink.stroke_paths(title_result, (24, 20))]

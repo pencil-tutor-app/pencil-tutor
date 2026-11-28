@@ -45,11 +45,12 @@ def describe(case: dict) -> dict:
     width = case.get("width", 700)
     result = ink.write_rows(case["text"], CAP, width, prefix=case.get("prefix", ""))
     paths = ink.stroke_paths(result, (0.0, 0.0))
+    pen = ink.pen_paths(result, (0.0, 0.0))
     xs = [x for p in paths for x, _ in p]
     ys = [y for p in paths for _, y in p]
     return {
         "name": case["name"], "text": case["text"], "prefix": case.get("prefix", ""), "cap": CAP, "max_width": width,
-        "rows": len(result["rows"]), "polylines": len(paths), "points": sum(len(p) for p in paths),
+        "rows": len(result["rows"]), "polylines": len(paths), "points": sum(len(p) for p in paths), "pen_points": sum(len(p) for p in pen),
         "width": round(result["width"], 2), "height": round(result["height"], 2),
         "bbox": [round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2)],
         "fallbacks": result["fallbacks"],

@@ -10,6 +10,7 @@
    "rows": 1,
    "polylines": 10,
    "points": 49,
+   "pen_points": 132,
    "width": 220.57,
    "height": 0.0,
    "bbox": [
@@ -29,6 +30,7 @@
    "rows": 1,
    "polylines": 17,
    "points": 104,
+   "pen_points": 197,
    "width": 283.65,
    "height": 0.0,
    "bbox": [
@@ -48,6 +50,7 @@
    "rows": 1,
    "polylines": 17,
    "points": 67,
+   "pen_points": 155,
    "width": 248.04,
    "height": 5.28,
    "bbox": [
@@ -67,6 +70,7 @@
    "rows": 1,
    "polylines": 11,
    "points": 54,
+   "pen_points": 206,
    "width": 228.37,
    "height": 2.0,
    "bbox": [
@@ -86,6 +90,7 @@
    "rows": 1,
    "polylines": 22,
    "points": 153,
+   "pen_points": 351,
    "width": 397.85,
    "height": 2.0,
    "bbox": [
@@ -105,6 +110,7 @@
    "rows": 1,
    "polylines": 18,
    "points": 98,
+   "pen_points": 217,
    "width": 172.48,
    "height": 15.04,
    "bbox": [
@@ -124,6 +130,7 @@
    "rows": 1,
    "polylines": 21,
    "points": 131,
+   "pen_points": 281,
    "width": 370.29,
    "height": 8.0,
    "bbox": [
@@ -143,6 +150,7 @@
    "rows": 1,
    "polylines": 12,
    "points": 67,
+   "pen_points": 178,
    "width": 270.86,
    "height": 8.0,
    "bbox": [
@@ -162,6 +170,7 @@
    "rows": 1,
    "polylines": 14,
    "points": 89,
+   "pen_points": 280,
    "width": 230.86,
    "height": 27.16,
    "bbox": [
@@ -181,6 +190,7 @@
    "rows": 1,
    "polylines": 15,
    "points": 78,
+   "pen_points": 239,
    "width": 262.67,
    "height": 27.16,
    "bbox": [
@@ -200,6 +210,7 @@
    "rows": 1,
    "polylines": 19,
    "points": 97,
+   "pen_points": 212,
    "width": 200.63,
    "height": 17.4,
    "bbox": [
@@ -219,6 +230,7 @@
    "rows": 1,
    "polylines": 20,
    "points": 80,
+   "pen_points": 225,
    "width": 304.0,
    "height": 8.0,
    "bbox": [
@@ -238,6 +250,7 @@
    "rows": 1,
    "polylines": 17,
    "points": 104,
+   "pen_points": 187,
    "width": 261.71,
    "height": 8.0,
    "bbox": [
@@ -257,6 +270,7 @@
    "rows": 1,
    "polylines": 8,
    "points": 45,
+   "pen_points": 103,
    "width": 110.63,
    "height": 15.04,
    "bbox": [
@@ -276,6 +290,7 @@
    "rows": 1,
    "polylines": 5,
    "points": 17,
+   "pen_points": 58,
    "width": 77.71,
    "height": 8.0,
    "bbox": [
@@ -285,7 +300,6 @@
     8.0
    ],
    "fallbacks": [
-    "glyph_missing",
     "glyph_missing"
    ]
   },
@@ -298,6 +312,7 @@
    "rows": 10,
    "polylines": 188,
    "points": 1273,
+   "pen_points": 2181,
    "width": 296.0,
    "height": 368.51,
    "bbox": [
@@ -317,6 +332,7 @@
    "rows": 1,
    "polylines": 40,
    "points": 269,
+   "pen_points": 481,
    "width": 545.03,
    "height": 8.0,
    "bbox": [
