@@ -76,6 +76,19 @@ final class TutorInkPage: ObservableObject {
         return lines.dropFirst().reduce(first) { $0.union($1.plan.box) }
     }
 
+    /// A box round every stroke on the page, pen width included: what a new correction keeps clear of.
+    var strokeBoxes: [CGRect] {
+        lines.flatMap { line in
+            line.plan.strokes.compactMap { stroke in
+                let half = (stroke.width > 0 ? stroke.width : Self.penWidth) / 2
+                return TutorInkScribe.bounds(of: [stroke.points])?.insetBy(dx: -half, dy: -half)
+            }
+        }
+    }
+
+    /// The boxes of the corrections on the page (strike, arrow and replacement together): a red callout stays off them.
+    var correctionBoxes: [CGRect] { lines.filter { $0.kind == .correction }.map(\.plan.box) }
+
     /// The text of the lines on the page for a consult or an ask: at most the 24 newest (the server's limit), numbers unchanged, at most
     /// 200 characters each.
     func tutorWrote() -> [TutorWroteWire] {

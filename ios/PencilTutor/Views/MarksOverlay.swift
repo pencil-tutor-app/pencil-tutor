@@ -14,6 +14,9 @@ import SwiftUI
 struct MarksOverlay: View {
     let marks: [Mark]
     @ObservedObject var viewport: CanvasViewport
+    /// Boxes of the tutor's own ink (page points) that a callout stays off: a correction's replacement may sit beside the circle, where the callout
+    /// would otherwise cover it.
+    var keepClear: [CGRect] = []
     /// The student tapped "Not a mistake" on this mark's callout.
     var onNotAMistake: (UUID) -> Void = { _ in }
 
@@ -23,7 +26,7 @@ struct MarksOverlay: View {
                                   height: max(proxy.size.height, viewport.contentSize.height))
             ZStack(alignment: .topLeading) {
                 ForEach(marks) { mark in
-                    MarkView(mark: mark, zoom: viewport.zoomScale, pageSize: pageSize,
+                    MarkView(mark: mark, zoom: viewport.zoomScale, pageSize: pageSize, keepClear: keepClear,
                              visible: CGRect(origin: viewport.offset, size: proxy.size),
                              bottomKeepOut: max(proxy.safeAreaInsets.bottom, MarkView.homeIndicatorKeepOut),
                              onNotAMistake: onNotAMistake)
@@ -42,6 +45,8 @@ private struct MarkView: View {
     let zoom: CGFloat
     /// The whole page in screen points (zoomed).
     let pageSize: CGSize
+    /// Tutor ink the callout stays off, in page points.
+    let keepClear: [CGRect]
     /// The part of the (zoomed) page on screen, in the same points as `pageSize`.
     let visible: CGRect
     /// How far the callout stays above the bottom edge of the screen, so its button is not under the home-indicator swipe zone.
@@ -60,7 +65,7 @@ private struct MarkView: View {
 
     /// The circle, in screen points of the zoomed page: the line's box with room round it, scaled with the page.
     private var ellipseRect: CGRect {
-        let padded = mark.box.insetBy(dx: -22, dy: -14)
+        let padded = mark.circle
         let scaled = CGRect(x: padded.minX * zoom, y: padded.minY * zoom, width: padded.width * zoom, height: padded.height * zoom)
         let clippedMinX = max(2, scaled.minX)
         let clippedMinY = max(2, scaled.minY)
@@ -74,7 +79,8 @@ private struct MarkView: View {
     private var calloutFrame: CGRect {
         var area = visible.intersection(CGRect(origin: .zero, size: pageSize))
         if !area.isNull { area.size.height = max(0, area.height - bottomKeepOut) }
-        return CalloutPlacement.frame(circle: ellipseRect, visible: area, height: calloutHeight, preferredWidth: calloutWidth)
+        let clear = keepClear.map { CGRect(x: $0.minX * zoom, y: $0.minY * zoom, width: $0.width * zoom, height: $0.height * zoom) }
+        return CalloutPlacement.frame(circle: ellipseRect, visible: area, height: calloutHeight, preferredWidth: calloutWidth, avoiding: clear)
     }
 
     var body: some View {
@@ -148,14 +154,22 @@ enum CalloutPlacement {
     /// `minWidth`) beside the circle beats a full-width one below it, because below it lands on the student's next line (seen on
     /// the iPad, 2026-11-28: the hint covered "L(x) = 4 + ..." under a wide circled line). Below or above, it hugs the right edge,
     /// where written lines usually end, instead of the left, where they all start.
+    /// `avoiding` is ink of the tutor's (a correction's replacement, which may sit just outside the circle): beside the circle the callout starts to the
+    /// right of whatever it would cover, so the card never hides the correction.
     static func frame(circle: CGRect, visible: CGRect, height: CGFloat, preferredWidth: CGFloat = 260, minWidth: CGFloat = 200,
-                      margin: CGFloat = 8, inset: CGFloat = 2) -> CGRect {
+                      margin: CGFloat = 8, inset: CGFloat = 2, avoiding: [CGRect] = []) -> CGRect {
         let area = visible.isNull || visible.isEmpty ? circle.insetBy(dx: -preferredWidth, dy: -height) : visible
-        let roomRight = area.maxX - inset - (circle.maxX + margin)
+        let minY = area.minY + inset, maxY = max(minY, area.maxY - height - inset)
+        let top = min(max(circle.midY - height / 2, minY), maxY)
+        var left = circle.maxX + margin
+        for _ in 0...avoiding.count {
+            let covered = CGRect(x: left, y: top, width: max(1, min(preferredWidth, area.maxX - inset - left)), height: height)
+            guard let blocker = avoiding.filter({ $0.intersects(covered) }).max(by: { $0.maxX < $1.maxX }) else { break }
+            left = blocker.maxX + margin
+        }
+        let roomRight = area.maxX - inset - left
         if roomRight >= minWidth {
-            let width = min(preferredWidth, roomRight)
-            let minY = area.minY + inset, maxY = max(minY, area.maxY - height - inset)
-            return CGRect(x: circle.maxX + margin, y: min(max(circle.midY - height / 2, minY), maxY), width: width, height: height)
+            return CGRect(x: left, y: top, width: min(preferredWidth, roomRight), height: height)
         }
         let origin = origin(circle: circle, visible: area, size: CGSize(width: preferredWidth, height: height), margin: margin, inset: inset)
         return CGRect(origin: origin, size: CGSize(width: preferredWidth, height: height))

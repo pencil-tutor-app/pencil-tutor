@@ -153,6 +153,40 @@ final class CorrectionSessionTests: XCTestCase {
         XCTAssertEqual(session.tutorInk.tutorWrote(), [TutorWroteWire(n: 1, kind: "correction", text: "x = 4")])
     }
 
+    /// The second silent run on the iPad (2026-11-29): with the lines this close the "2" written above the struck "3" landed on the "=" of the line above.
+    /// Now the replacement goes beside the struck ink, with an arrow from the strike, and touches no other stroke.
+    func testOnTightLinesTheReplacementIsWrittenBesideTheStruckInkWithAnArrowAndNeverOnOtherInk() async throws {
+        await makeSession()
+        setPage([bigStroke(x: 3100, y: 3100, at: 1), bigStroke(x: 3100, y: 3170, at: 2), bigStroke(x: 3100, y: 3240, at: 3)])
+        await circleLineTwo()
+        let above = canvas.drawing.strokes[0].renderBounds, struckBox = canvas.drawing.strokes[1].renderBounds, below = canvas.drawing.strokes[2].renderBounds
+        XCTAssertLessThan(struckBox.minY - above.maxY, 50, "the lines are close (34 pt on CI): no room above for a replacement as tall as the struck ink")
+
+        session.showMeHow()
+        await waitUntil("the correction is written") { self.session.tutorInk.lines.count == 1 && !self.session.tutorInk.isWriting }
+        let written = try XCTUnwrap(session.tutorInk.lines.first)
+        let placed = try XCTUnwrap(logRecords("correction_placed").first)
+        XCTAssertNotEqual(placed["place"] as? String, "above")
+        XCTAssertTrue(["right", "margin"].contains(placed["place"] as? String ?? ""), "beside the struck ink: \(placed)")
+        XCTAssertEqual(placed["arrow"] as? String, "drawn")
+        XCTAssertEqual(placed["ink_boxes"] as? Int, 2, "the two lines that are not struck")
+        XCTAssertEqual(placed["circle"] as? Bool, true)
+        // The strike, the arrow's shaft and head, then the right term.
+        let replacement = written.plan.strokes.dropFirst(3).map(\.points)
+        let writing = try XCTUnwrap(TutorInkScribe.bounds(of: replacement))
+        XCTAssertGreaterThan(writing.minX, struckBox.maxX, "to the right of the struck ink")
+        XCTAssertFalse(writing.intersects(above), "not on the line above")
+        XCTAssertFalse(writing.intersects(below), "not on the line below")
+        let arrow = try XCTUnwrap(TutorInkScribe.bounds(of: written.plan.strokes.dropFirst(1).prefix(2).map(\.points)))
+        XCTAssertFalse(arrow.intersects(above))
+        XCTAssertFalse(arrow.intersects(below))
+        XCTAssertLessThan(arrow.maxX, writing.minX, "the arrow stops short of the right term")
+        let height = writing.height
+        XCTAssertGreaterThanOrEqual(height / struckBox.height, 0.8)
+        XCTAssertLessThanOrEqual(height / struckBox.height, 1.2)
+        XCTAssertEqual(canvas.drawing.strokes.count, 3, "the student's own ink is untouched")
+    }
+
     /// The silent run on the iPad (2026-11-29): the replacement "2" was a third of the height of the struck "3" and the strike was thin. Now the replacement
     /// is as tall as the struck ink (80 to 120 percent of the tag's height) and the strike and the writing are as thick as the student's pen.
     func testTheReplacementIsAsTallAsTheStruckInkAndTheStrikeIsAsThickAsTheStudentsPen() async throws {
@@ -170,6 +204,11 @@ final class CorrectionSessionTests: XCTestCase {
         let height = try XCTUnwrap(TutorInkScribe.bounds(of: replacement)).height
         XCTAssertGreaterThanOrEqual(height / struckHeight, 0.8, "the replacement \(height) pt against the struck ink's \(struckHeight) pt")
         XCTAssertLessThanOrEqual(height / struckHeight, 1.2, "the replacement \(height) pt against the struck ink's \(struckHeight) pt")
+        let placed = try XCTUnwrap(logRecords("correction_placed").first)
+        XCTAssertEqual(placed["place"] as? String, "above", "room above: just above, as always")
+        XCTAssertEqual(placed["arrow"] as? String, "none")
+        XCTAssertEqual(placed["height_pct"] as? Int, 100)
+        XCTAssertEqual(placed["ink_boxes"] as? Int, 3, "the three strokes that are not struck")
         XCTAssertGreaterThanOrEqual(strikeStrokes.first?.width ?? 0, 7, "the strike is as thick as the student's 7 pt pen")
         XCTAssertTrue(written.plan.strokes.allSatisfy { $0.width >= 7 }, "and so is the writing")
     }

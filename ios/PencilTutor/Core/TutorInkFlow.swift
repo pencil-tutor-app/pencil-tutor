@@ -7,7 +7,9 @@ import Foundation
 ///  - a step is laid out to the visible width of the page at the current zoom: between words, or on a new indented row before a matrix or
 ///    a fraction that would not fit; a step with one unbreakable piece wider than the line is made smaller, never below `minimumCap`, and
 ///    never clipped;
-///  - a correction's replacement is written as tall as the ink it replaces, and with a pen as thick as the student's own at that spot.
+///  - a correction's replacement is written as tall as the ink it replaces, and with a pen as thick as the student's own at that spot;
+///  - a correction's replacement never lands on other ink: above the struck ink when the gap fits it, else to its right with an arrow, else in the
+///    margin of that line (`TutorInkPlacement`; the first silent run's second finding: the "2" above "3" covered the "=" of the line above).
 /// (docs/tutor-ink-plan.md; the three defects came from the first silent run on the iPad, 2026-11-29.)
 enum TutorInkFlow {
     /// The gap between one line's ink and the next, as a share of the cap height.
@@ -41,10 +43,14 @@ enum TutorInkFlow {
     }
 
     struct Correction {
-        /// The strike, then the replacement, written one after the other.
+        /// The strike, then the arrow if there is one, then the replacement, written one after the other.
         let plan: TutorInkPlan
         let strike: TutorInkPlan
         let writing: TutorInkPlan
+        let arrow: TutorInkPlan?
+        let place: CorrectionPlace
+        /// The replacement's height as a share of the struck ink's: 1, or 0.9 and 0.8 when the gap above was tight.
+        let heightShare: Double
     }
 
     /// The typical height of a piece of ink of a line: the median of its tags' heights.
@@ -54,11 +60,12 @@ enum TutorInkFlow {
         return heights[heights.count / 2]
     }
 
-    /// A strike through `struck` and the replacement above it. The replacement is written as tall as the struck ink (the union of the
-    /// tags' boxes; or the line's typical piece when the struck ink is only a sign or a dot, so a minus is not answered by a speck), within
-    /// `minimumCap` and `maximumCorrectionCap`; `penWidth` is the pen for both, the student's own width when that is thicker than the tutor's.
+    /// A strike through `struck` and the replacement, above it or beside it (`TutorInkPlacement`: never on other ink in `ground`). The replacement is
+    /// written as tall as the struck ink (the union of the tags' boxes; or the line's typical piece when the struck ink is only a sign or a dot, so a
+    /// minus is not answered by a speck; 80 to 100 percent when the gap above is tight), within `minimumCap` and `maximumCorrectionCap`; `penWidth` is
+    /// the pen for all of it, the student's own width when that is thicker than the tutor's.
     static func correction(struck: [CGRect], typicalHeight: CGFloat, replacement: String, penWidth: CGFloat, visible: CGRect,
-                           table: TutorGlyphTable) -> Correction {
+                           ground: TutorInkGround = .empty, table: TutorGlyphTable) -> Correction {
         let union = struck.reduce(CGRect.null) { $0.union($1) }
         let target = max(union.height, typicalHeight)
         let maxWidth = Double(width(from: union.minX, visible: visible))
@@ -77,11 +84,15 @@ enum TutorInkFlow {
             cap = next
             writing = write(cap)
         }
-        // Just above the struck ink, its left edge over the struck ink's left edge (the slant would otherwise start it a few points to the right).
-        let above = (union.minY - correctionGap - penWidth) - writing.box.maxY
-        let aligned = union.minX - writing.box.minX
-        let placed = writing.moved(by: CGSize(width: aligned, height: above)).written(withPenWidth: penWidth)
+        // Just above the struck ink, its left edge over the struck ink's left edge (the slant would otherwise start it a few points to the right); when
+        // other ink is there, to its right (see `TutorInkPlacement`). `cap` is the full-height size; the shares of it are the tight-gap sizes.
         let strike = TutorInkScribe.strike(through: struck, penWidth: penWidth)
-        return Correction(plan: TutorInkScribe.sequence(strike, then: placed), strike: strike, writing: placed)
+        let strikeEnd = strike.strokes.compactMap(\.points.last).max { $0.x < $1.x } ?? CGPoint(x: union.maxX + TutorInkScribe.strikeOverhang, y: union.midY)
+        let spot = TutorInkPlacement.spot(struck: union, strikeEnd: strikeEnd, target: target, penWidth: penWidth, rightEdge: visible.maxX - rightMargin, ground: ground) { share in
+            share >= 1 ? writing : write(max(minimumCap, cap * share))
+        }
+        let withArrow = spot.arrow.map { TutorInkScribe.sequence(strike, then: $0) } ?? strike
+        return Correction(plan: TutorInkScribe.sequence(withArrow, then: spot.writing), strike: strike, writing: spot.writing, arrow: spot.arrow,
+                          place: spot.place, heightShare: spot.share)
     }
 }

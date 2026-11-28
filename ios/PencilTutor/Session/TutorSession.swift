@@ -31,6 +31,9 @@ struct Mark: Identifiable, Equatable {
         self.model = model
     }
 
+    /// The red circle round the marked line, as the rectangle it is drawn in (page points): the line's box with room round it.
+    var circle: CGRect { box.insetBy(dx: -22, dy: -14) }
+
     static func inkSignature(in box: CGRect, strokes: [InkStroke]) -> String {
         strokes
             .filter { $0.bounds.intersects(box) }
@@ -1333,8 +1336,8 @@ final class TutorSession: ObservableObject {
             fields["replacement_chars"] = replacement.count
             if Self.logsWords { fields["replacement"] = replacement; fields["explanation"] = fix.explanation }
             env.log.record("correct_answered", fields)
-            await writeCorrection(struck: struck, lineTags: pending.tags, lineBox: pending.lineBox, lineIndex: line.index, replacement: replacement,
-                                  explanation: fix.explanation)
+            await writeCorrection(struck: struck, lineTags: pending.tags, lineBox: pending.lineBox, lineIndex: line.index, markID: pending.markID,
+                                  replacement: replacement, explanation: fix.explanation)
         } catch {
             guard !stopped, !Task.isCancelled else { return }
             noteIfPracticeExpired(error)
@@ -1344,20 +1347,29 @@ final class TutorSession: ObservableObject {
         }
     }
 
-    /// Strikes the wrong pieces and writes the right term just above them, then says what the slip was. The right term is written as tall as
-    /// the ink it replaces (`TutorInkFlow.correction`), and strike and term are drawn with a pen at least as thick as the student's own at that spot.
-    private func writeCorrection(struck: [InkTag], lineTags: [InkTag], lineBox: CGRect, lineIndex: Int, replacement: String, explanation: String) async {
+    /// Strikes the wrong pieces and writes the right term above them, or beside them when other ink is in the way, then says what the slip was. The right
+    /// term is written as tall as the ink it replaces and never on top of other ink (`TutorInkFlow.correction`, `TutorInkPlacement`), and strike and term
+    /// are drawn with a pen at least as thick as the student's own at that spot.
+    private func writeCorrection(struck: [InkTag], lineTags: [InkTag], lineBox: CGRect, lineIndex: Int, markID: UUID, replacement: String, explanation: String) async {
         guard let table = TutorGlyphTable.bundled else {
             env.log.record("tutor_ink_failed", ["reason": "glyph_table_missing", "detail": TutorGlyphTable.loadFailure ?? "?", "purpose": "correction"])
             explainSlipInWords(marks.last, why: "no_glyphs")
             return
         }
         let studentWidth = studentPenWidth(under: struck)
+        let ground = inkGround(excluding: struck, circle: marks.first { $0.id == markID }?.circle)
         let correction = TutorInkFlow.correction(
             struck: struck.map(\.box), typicalHeight: TutorInkFlow.typicalHeight(of: lineTags), replacement: replacement,
-            penWidth: max(TutorInkPage.penWidth, studentWidth), visible: visiblePage(), table: table
+            penWidth: max(TutorInkPage.penWidth, studentWidth), visible: visiblePage(), ground: ground, table: table
         )
         let plan = correction.plan
+        // Where it went and why (labels and counts only): above when the gap fits, else beside it; "arrow: blocked" is a margin spot no arrow could reach
+        // without crossing ink.
+        let arrow = correction.place == .above ? "none" : (correction.arrow == nil ? "blocked" : "drawn")
+        env.log.record("correction_placed", [
+            "place": correction.place.rawValue, "height_pct": Int((correction.heightShare * 100).rounded()), "arrow": arrow, "ink_boxes": ground.strokes.count,
+            "circle": ground.circle != nil, "tags_struck": struck.count, "line": lineIndex, "problem_id": problem.id
+        ])
         noteTutorInkStarted(purpose: "correction", plan: plan, extra: ["tags_struck": struck.count, "line": lineIndex])
         speakShowMe(live: LiveContext.correctionWritten(line: lineIndex, explanation: explanation), base: explanation, purpose: "correction")
         let outcome = await tutorInk.write(kind: .correction, text: replacement, plan: plan)
@@ -1368,6 +1380,21 @@ final class TutorSession: ObservableObject {
         case .interrupted:
             env.log.record("tutor_ink_interrupted", ["purpose": "correction", "problem_id": problem.id])
         }
+    }
+
+    /// Everything on the page a correction must keep clear of: a box round every stroke of the student's (the struck pieces left out) and of the tutor's,
+    /// and the red circle round the line.
+    private func inkGround(excluding struck: [InkTag], circle: CGRect?) -> TutorInkGround {
+        var boxes: [CGRect] = []
+        if let canvas {
+            let skipped = Set(struck.flatMap(\.strokeIDs))
+            for (index, stroke) in canvas.drawing.strokes.enumerated() where !skipped.contains(index) {
+                let box = stroke.renderBounds
+                if !box.isNull, !box.isInfinite { boxes.append(box) }
+            }
+        }
+        boxes += tutorInk.strokeBoxes
+        return TutorInkGround(strokes: boxes, circle: circle)
     }
 
     /// How thick the student's pen is under these tags: the mean width of the nib along their strokes (0 when there is nothing to measure).
