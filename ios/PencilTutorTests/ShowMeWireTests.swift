@@ -58,6 +58,64 @@ final class ShowMeWireTests: XCTestCase {
         XCTAssertEqual(words.answerText, "Line two has a slip.")
     }
 
+    func testACorrectRequestIsSnakeCaseAndCarriesTheTagsInPicturePixels() throws {
+        let request = TeachCorrectRequest(
+            sessionId: "s", course: "bc-math-9-unit-3", problemId: "u3-04", drawingRevision: 12, imagePngBase64: "B", flaggedLine: 2,
+            tags: [TeachTagWire(id: 1, x: 10, y: 20, w: 30, h: 40), TeachTagWire(id: 2, x: 60, y: 20, w: 30, h: 40)]
+        )
+        let sent = try json(request)
+        XCTAssertEqual(sent["action"] as? String, "correct")
+        XCTAssertEqual(sent["drawing_revision"] as? Int, 12)
+        XCTAssertEqual(sent["flagged_line"] as? Int, 2)
+        XCTAssertEqual(sent["image_png_base64"] as? String, "B")
+        XCTAssertNil(sent["problem_text"])
+        XCTAssertNil(sent["problem_ref"])
+        let tags = try XCTUnwrap(sent["tags"] as? [[String: Any]])
+        XCTAssertEqual(tags.map { $0["id"] as? Int }, [1, 2])
+        XCTAssertEqual(tags[0]["w"] as? Double, 30)
+        XCTAssertNil(sent["drawingRevision"], "snake_case on the wire")
+    }
+
+    func testACorrectReplyDecodesTheCorrectionAndARefusalHasNone() throws {
+        let applied = #"{"correction":{"tags":[2],"replacement":"144","explanation":"Four times thirty-six is 144."},"reason":null,"drawing_revision":12,"model":"m","latency_ms":9,"request_id":"r"}"#
+        let decoded = try JSONDecoder().decode(TeachCorrectResponse.self, from: Data(applied.utf8))
+        XCTAssertEqual(decoded.correction, TeachCorrection(tags: [2], replacement: "144", explanation: "Four times thirty-six is 144."))
+        XCTAssertEqual(decoded.drawingRevision, 12)
+        let refused = try JSONDecoder().decode(TeachCorrectResponse.self, from: Data(#"{"correction":null,"reason":"not_checked","drawing_revision":12}"#.utf8))
+        XCTAssertNil(refused.correction)
+        XCTAssertEqual(refused.reason, "not_checked")
+    }
+
+    func testTheTutorsInkTravelsAsTutorWroteOnAConsultAndAnAskAndIsLeftOutWhenThereIsNone() throws {
+        let wrote = [TutorWroteWire(n: 1, kind: "step", text: "2x = 8"), TutorWroteWire(n: 2, kind: "correction", text: "144")]
+        var consult = ConsultRequest(sessionId: "s", problemId: "u3-01", drawingRevision: 1, imagePngBase64: "B", question: "q", recent: [])
+        XCTAssertNil(try json(consult)["tutor_wrote"])
+        consult.tutorWrote = wrote
+        let sent = try XCTUnwrap(try json(consult)["tutor_wrote"] as? [[String: Any]])
+        XCTAssertEqual(sent.map { $0["n"] as? Int }, [1, 2])
+        XCTAssertEqual(sent[1]["kind"] as? String, "correction")
+        XCTAssertEqual(sent[0]["text"] as? String, "2x = 8")
+        var ask = AskRequest(sessionId: "s", problemId: "u3-01", drawingRevision: 1, audioBase64: "A", imagePngBase64: "B")
+        XCTAssertNil(try json(ask)["tutor_wrote"])
+        ask.tutorWrote = wrote
+        XCTAssertEqual((try json(ask)["tutor_wrote"] as? [[String: Any]])?.count, 2)
+    }
+
+    func testAConsultReplyDecodesShowMeNextAndAnOlderReplyHasNone() throws {
+        let next = try JSONDecoder().decode(ConsultResponse.self, from: Data(#"{"answer_text":"","show_me_next":true,"model":"m"}"#.utf8))
+        XCTAssertEqual(next.showMeNext, true)
+        XCTAssertNil(next.showMe)
+        let words = try JSONDecoder().decode(ConsultResponse.self, from: Data(#"{"answer_text":"Line two has a slip."}"#.utf8))
+        XCTAssertNil(words.showMeNext)
+    }
+
+    func testTheScriptedTutorStrikesTheFirstTagAndWritesTheRightTermWhateverThePageHolds() async throws {
+        let reply = try await ScriptedTutorClient().teachCorrect(TeachCorrectRequest(
+            sessionId: "s", course: "c", problemId: "u3-04", drawingRevision: 7, imagePngBase64: "B", flaggedLine: 2, tags: [TeachTagWire(id: 1, x: 0, y: 0, w: 1, h: 1)]))
+        XCTAssertEqual(reply.correction, ScriptedTutorClient.scriptedCorrection)
+        XCTAssertEqual(reply.drawingRevision, 7, "the answer says which page it is for")
+    }
+
     func testTheScriptedTutorSolvesAnythingAndIsNotSureAboutOneStatement() async throws {
         let scripted = ScriptedTutorClient()
         let sure = try await scripted.teachSolve(TeachSolveRequest(sessionId: "s", course: "c", problemId: "u3-01"))

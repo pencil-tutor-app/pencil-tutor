@@ -140,9 +140,12 @@ final class LiveProtocolTests: XCTestCase {
             LiveContext.consultFailed(reason: "it took too long"),
             LiveContext.practice(attempted: false), LiveContext.practice(attempted: true),
             LiveContext.outOfDateNote,
-            LiveContext.showMeWalkthrough, LiveContext.showMeNotChecked, LiveContext.showMeFailed, LiveContext.showMeBaseVoiceLine
+            LiveContext.showMeNotChecked, LiveContext.showMeFailed, LiveContext.showMeStillWriting, LiveContext.showMeAllWritten,
+            LiveContext.showMeNothingToContinue, LiveContext.showMeBaseVoiceStep(number: 1, isLast: false),
+            LiveContext.correctionStarting(hint: "Check the signs here"), LiveContext.correctionWritten(line: 2, explanation: "A sign changed."),
+            LiveContext.correctionNotChecked(hint: ""), LiveContext.correctionNoSlip
         ]
-        lines += LiveContext.solution(steps: long, finalAnswer: "x = 4")
+        lines += long.enumerated().map { LiveContext.showMeStep(number: $0.offset + 1, of: long.count + 1, text: $0.element, isAnswer: false, isLast: false) }
         for line in lines {
             XCTAssertFalse(line.lowercased().contains("watcher"), "names a watcher: \(line.prefix(80))")
             XCTAssertFalse(line.lowercased().contains("page reader"), "names a page reader: \(line.prefix(80))")
@@ -158,49 +161,56 @@ final class LiveProtocolTests: XCTestCase {
     func testThePracticeLineKeepsTheNoAnswerRuleAndNamesTheWalkthroughException() {
         let text = LiveContext.practice(attempted: false)
         XCTAssertTrue(text.contains("Do not state the final answer"))
-        XCTAssertTrue(text.contains("worked solution is on the student's screen, walk them through it"))
+        XCTAssertTrue(text.contains("a step of the worked solution is being written on the student's page, say what that step does"))
     }
 
-    // MARK: - Show me how: what the voice is given
+    // MARK: - Show me how, written on the page: what the voice is given (one step at a time)
 
-    func testASolutionSplitsBetweenStepsAndEveryAppendStaysUnderTheClip() {
-        // The longest own-problem solution the server allows: 12 lines of 200 characters, then the answer.
-        let steps = (1...12).map { index in "\(index)" + String(repeating: "x", count: 199) }
-        let parts = LiveContext.solution(steps: steps, finalAnswer: "x = 4")
-        XCTAssertGreaterThan(parts.count, 1, "about 2,500 characters cannot go in one append")
-        for part in parts {
-            XCTAssertLessThanOrEqual(part.count, LiveClientEvent.maxTextCharacters, "an append over the clip would be cut mid-step")
-            XCTAssertEqual(LiveClientEvent.clipped(part), part, "nothing is lost to the clip")
-        }
-        let joined = parts.joined(separator: "\n")
-        for index in 1...12 { XCTAssertTrue(joined.contains("Step \(index): \(index)x"), "step \(index) is in a part") }
-        XCTAssertTrue(joined.contains("Answer: x = 4"))
-        XCTAssertTrue(parts[0].contains("part 1 of \(parts.count)"))
-        // Steps stay in order across the parts, and none is split between two.
-        let order = joined.components(separatedBy: "\n").filter { $0.hasPrefix("Step ") }.compactMap { Int($0.dropFirst(5).prefix { $0 != ":" }) }
-        XCTAssertEqual(order, Array(1...12))
+    func testAStepLineNamesOnlyThatStepAndTellsTheVoiceNotToGetAhead() {
+        let text = LiveContext.showMeStep(number: 2, of: 8, text: "R_2 → R_2 - 2R_1: [1 1 1 | 6; 0 -3 -1 | -9]", isAnswer: false, isLast: false)
+        XCTAssertTrue(text.contains("Step 2 of 7"), "the answer is not a step: 7 steps and the answer make 8 lines")
+        XCTAssertTrue(text.contains("being written on the student's page now"))
+        XCTAssertTrue(text.contains("R_2 → R_2 - 2R_1"), "the step's own text is what it says")
+        XCTAssertTrue(text.contains("Do not mention any later step"))
+        XCTAssertTrue(text.contains("they say next, or tap Next"))
+        XCTAssertFalse(text.contains("similar problem"), "that is for the end")
     }
 
-    func testAShortSolutionIsOneAppendAndAStepLongerThanTheClipIsCutNotDropped() {
-        XCTAssertEqual(LiveContext.solution(steps: ["2x = 8", "x = 4"], finalAnswer: "x = 4").count, 1)
-        let huge = LiveContext.solution(steps: [String(repeating: "y", count: 5_000)], finalAnswer: "x = 4")
-        XCTAssertTrue(huge.allSatisfy { $0.count <= LiveClientEvent.maxTextCharacters })
-        XCTAssertTrue(huge.joined().contains("Step 1: "))
-        XCTAssertTrue(huge.joined().contains("Answer: x = 4"))
+    func testTheAnswerLineAndTheLastLineOfferASimilarProblem() {
+        let answer = LiveContext.showMeStep(number: 8, of: 8, text: "(x, y, z) = (1, 2, 3)", isAnswer: true, isLast: true)
+        XCTAssertTrue(answer.hasPrefix("The answer is being written"))
+        XCTAssertTrue(answer.contains("offer a similar problem"))
+        XCTAssertFalse(answer.contains("tap Next"))
     }
 
-    func testTheWalkthroughLineAsksForOneStepAtATimeInPlainWordsAndASimilarProblemAtTheEnd() {
-        let text = LiveContext.showMeWalkthrough
-        XCTAssertTrue(text.contains("one step at a time"))
-        XCTAssertTrue(text.contains("plain words"))
-        XCTAssertTrue(text.contains("check they follow"))
-        XCTAssertTrue(text.contains("similar problem"))
+    func testAStepLineStaysUnderTheClipForTheLongestStepTheServerAllows() {
+        let text = LiveContext.showMeStep(number: 1, of: 13, text: String(repeating: "x", count: 200), isAnswer: false, isLast: false)
+        XCTAssertLessThanOrEqual(text.count, LiveClientEvent.maxTextCharacters)
     }
 
-    func testTheRefusalAndFailureLinesNeverSayTheSolutionIsOnScreen() {
+    func testTheBaseVoiceSaysOneShortPlainLineAndReadsNoMaths() {
+        XCTAssertEqual(LiveContext.showMeBaseVoiceStep(number: 3, isLast: false), "Step 3 is on the page. Read along, then tap Next.")
+        XCTAssertTrue(LiveContext.showMeBaseVoiceStep(number: 8, isLast: true).contains("Try one like it"))
+    }
+
+    func testTheRefusalAndFailureLinesNeverSayAnythingWasWritten() {
         for text in [LiveContext.showMeNotChecked, LiveContext.showMeFailed] {
-            XCTAssertFalse(text.contains("is on the student's screen now"), text)
+            XCTAssertFalse(text.contains("is being written"), text)
         }
-        XCTAssertTrue(LiveContext.showMeNotChecked.contains("nothing is on the student's screen"))
+        XCTAssertTrue(LiveContext.showMeNotChecked.contains("nothing was written on the student's page"))
+    }
+
+    func testTheCorrectionLinesNameTheSlipInWordsAndNeverClaimWhatWasNotDone() {
+        let done = LiveContext.correctionWritten(line: 3, explanation: "The sign changed when the three moved across.")
+        XCTAssertTrue(done.contains("line 3"))
+        XCTAssertTrue(done.contains("The sign changed when the three moved across."))
+        XCTAssertTrue(done.contains("without reading symbols out"))
+        let refused = LiveContext.correctionNotChecked(hint: "Check the signs here")
+        XCTAssertTrue(refused.contains("nothing was struck out or written"), "the refusal never says it pointed")
+        XCTAssertTrue(refused.contains("Check the signs here"))
+        XCTAssertTrue(LiveContext.correctionNoSlip.contains("cannot find a slip"))
+        XCTAssertTrue(LiveContext.showMeStillWriting.contains("still writing"))
+        XCTAssertTrue(LiveContext.showMeAllWritten.contains("similar problem"))
     }
 }
+

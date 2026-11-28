@@ -11,7 +11,11 @@ final class FakeTutorClient: TutorClient, @unchecked Sendable {
     private var liveSessions: [LiveSessionRequest] = []
     private var holding = false
     private var consultShowsMe = false
+    private var consultShowsNext = false
     private var solves: [TeachSolveRequest] = []
+    private var corrects: [TeachCorrectRequest] = []
+    private var correctReply: Result<TeachCorrectResponse, Error> = .success(FakeTutorClient.corrected())
+    private var holdingCorrect = false
     private var practices: [TeachPracticeRequest] = []
     private var solveReply: Result<TeachSolveResponse, Error> = .success(FakeTutorClient.solved())
     private var practiceReply: Result<TeachPracticeResponse, Error> = .success(FakeTutorClient.madeProblem())
@@ -24,6 +28,7 @@ final class FakeTutorClient: TutorClient, @unchecked Sendable {
     var liveSessionRequests: [LiveSessionRequest] { locked { liveSessions } }
     var solveRequests: [TeachSolveRequest] { locked { solves } }
     var practiceRequests: [TeachPracticeRequest] { locked { practices } }
+    var correctRequests: [TeachCorrectRequest] { locked { corrects } }
 
     /// What a look is answered with. Default: wait.
     func answerLooks(_ answer: @escaping (WatchRequest) -> WatchResponse) { locked { watchAnswerStore = answer } }
@@ -33,6 +38,20 @@ final class FakeTutorClient: TutorClient, @unchecked Sendable {
     func holdConsults(_ hold: Bool) { locked { holding = hold } }
     /// Every consult answers `show_me` with an empty answer, the way the server does when the student asked to be shown.
     func consultAnswersShowMe(_ shows: Bool) { locked { consultShowsMe = shows } }
+    /// Every consult answers `show_me_next` with an empty answer, the way the server does when the student said next.
+    func consultAnswersShowMeNext(_ shows: Bool) { locked { consultShowsNext = shows } }
+    func answerCorrect(_ reply: Result<TeachCorrectResponse, Error>) { locked { correctReply = reply } }
+    /// While held, a correct request does not return.
+    func holdCorrects(_ hold: Bool) { locked { holdingCorrect = hold } }
+
+    static func corrected(tags: [Int] = [1], replacement: String = "x = 4", explanation: String = "The last number is not what the line before gives you.") -> TeachCorrectResponse {
+        TeachCorrectResponse(correction: TeachCorrection(tags: tags, replacement: replacement, explanation: explanation), reason: nil, drawingRevision: nil,
+                             requestId: "fake-correct", model: "fake-model", latencyMs: 1)
+    }
+
+    static func notCorrected(reason: String) -> TeachCorrectResponse {
+        TeachCorrectResponse(correction: nil, reason: reason, drawingRevision: nil, requestId: "fake-correct", model: "fake-model", latencyMs: 1)
+    }
     func answerSolve(_ reply: Result<TeachSolveResponse, Error>) { locked { solveReply = reply } }
     func answerPractice(_ reply: Result<TeachPracticeResponse, Error>) { locked { practiceReply = reply } }
     /// While held, a solve does not return.
@@ -85,6 +104,9 @@ final class FakeTutorClient: TutorClient, @unchecked Sendable {
         if locked({ consultShowsMe }) {
             return ConsultResponse(answerText: "", drawingRevision: request.drawingRevision, requestId: "fake-consult", model: "fake-model", latencyMs: 1, showMe: true)
         }
+        if locked({ consultShowsNext }) {
+            return ConsultResponse(answerText: "", drawingRevision: request.drawingRevision, requestId: "fake-consult", model: "fake-model", latencyMs: 1, showMeNext: true)
+        }
         return ConsultResponse(answerText: "Line two has a sign slip.", drawingRevision: request.drawingRevision,
                                requestId: "fake-consult", model: "fake-model", latencyMs: 1)
     }
@@ -98,6 +120,14 @@ final class FakeTutorClient: TutorClient, @unchecked Sendable {
     func teachPractice(_ request: TeachPracticeRequest) async throws -> TeachPracticeResponse {
         locked { practices.append(request) }
         return try locked { practiceReply }.get()
+    }
+
+    func teachCorrect(_ request: TeachCorrectRequest) async throws -> TeachCorrectResponse {
+        locked { corrects.append(request) }
+        while locked({ holdingCorrect }) { try? await Task.sleep(nanoseconds: 10_000_000) }
+        var reply = try locked { correctReply }.get()
+        reply.drawingRevision = request.drawingRevision
+        return reply
     }
 
     func createLiveSession(_ request: LiveSessionRequest) async throws -> LiveSessionResponse {

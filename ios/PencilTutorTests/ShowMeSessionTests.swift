@@ -2,9 +2,10 @@ import PencilKit
 import XCTest
 @testable import PencilTutor
 
-/// Show me how through the real session, on a real canvas with a fake tutor and a fake live connection: what the request carries, what
-/// the panel is given and when, what the live voice hears and when (nothing while it loads, never "on screen" for a refusal), the
-/// spoken request on a blank page, and Try one like it. No sound: the live transport is a fake and the base voice is at volume 0.
+/// Show me how, written on the page, through the real session on a real canvas with a fake tutor and a fake live connection: what the
+/// request carries, what is written and where, what the voice is told and when (one step at a time, nothing while it loads, never
+/// "written" for a refusal), Next by button and by voice, Clear tutor ink, the page's own ink staying the student's, and Try one like it.
+/// The pen runs 200 times faster than a person writes. No sound: the live transport is a fake and the base voice is at volume 0.
 @MainActor
 final class ShowMeSessionTests: XCTestCase {
     private var directory: URL!
@@ -17,14 +18,16 @@ final class ShowMeSessionTests: XCTestCase {
 
     private let statement = "Use Gaussian elimination and back-substitution: x + y + z = 6, 2x - y + z = 3, x + 2y - z = 2."
     private let steps = (1...7).map { "Row step number \($0): a line of the elimination" }
+    private let answer = "(x, y, z) = (1, 2, 3)"
     private var bank: Problem { Problem(id: "la-02", promptPlain: statement) }
+    private let epoch = Date(timeIntervalSinceReferenceDate: 800_000_000)
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("show-me-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         log = SessionLog(directory: directory)
         client = FakeTutorClient()
-        client.answerSolve(.success(FakeTutorClient.solved(steps: steps, finalAnswer: "(x, y, z) = (1, 2, 3)")))
+        client.answerSolve(.success(FakeTutorClient.solved(steps: steps, finalAnswer: answer)))
     }
 
     override func tearDown() async throws {
@@ -42,7 +45,7 @@ final class ShowMeSessionTests: XCTestCase {
         if live { factory = { liveTransport } }
         env = AppEnvironment(forTesting: client, log: log, livePlan: live, makeLiveTransport: factory)
         env.settings.idleSeconds = 3600
-        session = TutorSession(problem: problem ?? bank, env: env, courseSlug: courseSlug)
+        session = TutorSession(problem: problem ?? bank, env: env, courseSlug: courseSlug, inkSpeed: 200)
         canvas = PKCanvasView(frame: CGRect(x: 0, y: 0, width: 1180, height: 820))
         session.attach(canvas: canvas)
         if live {
@@ -62,20 +65,14 @@ final class ShowMeSessionTests: XCTestCase {
     private func showMeLogText() -> String {
         _ = log.exportURL()
         let text = (try? String(contentsOf: log.fileURL, encoding: .utf8)) ?? ""
-        return text.split(separator: "\n")
-            .filter { $0.contains("\"type\":\"show_me") || $0.contains("\"type\":\"like_it") || $0.contains("\"type\":\"problem_swapped") }
-            .joined(separator: "\n")
+        let kinds = ["show_me", "like_it", "problem_swapped", "tutor_ink", "correct", "scrolled_to_tutor"]
+        return text.split(separator: "\n").filter { line in kinds.contains { line.contains("\"type\":\"\($0)") } }.joined(separator: "\n")
     }
 
-    private func waitUntil(_ what: String, timeout: TimeInterval = 6, _ condition: () -> Bool) async {
+    private func waitUntil(_ what: String, timeout: TimeInterval = 8, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline { try? await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertTrue(condition(), "timed out waiting for: \(what)")
-    }
-
-    private func isShown() -> Bool {
-        if case .shown = session.showMe.phase { return true }
-        return false
     }
 
     private func isLoading() -> Bool { session.showMe.phase == .loading }
@@ -93,18 +90,50 @@ final class ShowMeSessionTests: XCTestCase {
         transport.deliver(#"{"type":"session.delegation.created","delegation":{"id":"\#(id)","type":"delegation","target":"client"}}"#)
     }
 
+    private func stepLine(_ number: Int) -> String {
+        LiveContext.showMeStep(number: number, of: 8, text: steps[number - 1], isAnswer: false, isLast: false)
+    }
+
+    private func penStroke(x: CGFloat, y: CGFloat, at seconds: TimeInterval) -> PKStroke {
+        var points: [PKStrokePoint] = []
+        for step in 0..<12 {
+            points.append(PKStrokePoint(location: CGPoint(x: x + CGFloat(step) * 20, y: y + CGFloat(step % 3) * 6),
+                                        timeOffset: Double(step) * 0.01, size: CGSize(width: 4, height: 4),
+                                        opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2))
+        }
+        return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: epoch.addingTimeInterval(seconds)))
+    }
+
+    /// Presses Show me how and waits until the first step is on the page.
+    private func showFirstStep() async {
+        session.showMeHow()
+        await waitUntil("the first step is written") { self.session.showMe.written == 1 }
+    }
+
+    private func pressNext(untilWritten count: Int) async {
+        await waitUntil("the pen is up") { !self.session.tutorInk.isWriting }
+        session.showMeNext(source: "test")
+        await waitUntil("\(count) lines are written") { self.session.showMe.written == count }
+    }
+
     // MARK: - The button
 
-    func testTheButtonShowsTheStoredSolutionWithEveryStepAndTheRequestCarriesTheBankIdOnly() async {
+    func testTheButtonWritesTheFirstStepOnTheTutorLayerAndTheRequestCarriesTheBankIdOnly() async {
         await makeSession()
         client.holdSolves(true)
         session.showMeHow()
-        await waitUntil("the panel is loading") { self.isLoading() }
-        XCTAssertTrue(session.showMe.isOpen)
+        await waitUntil("loading") { self.isLoading() }
+        XCTAssertTrue(session.tutorInk.isEmpty, "nothing is written until the server has answered")
 
         client.holdSolves(false)
-        await waitUntil("the steps show") { self.isShown() }
-        XCTAssertEqual(session.showMe.phase, .shown(TeachSolution(steps: steps, finalAnswer: "(x, y, z) = (1, 2, 3)")), "all 7 steps, none dropped")
+        await waitUntil("the first step is written") { self.session.showMe.written == 1 }
+        XCTAssertEqual(session.showMe.phase, .writing)
+        XCTAssertEqual(session.showMe.total, 8, "7 steps and the answer")
+        XCTAssertEqual(session.tutorInk.lines.count, 1)
+        XCTAssertEqual(session.tutorInk.lines.first?.kind, .step)
+        XCTAssertEqual(session.tutorInk.lines.first?.text, steps[0])
+        XCTAssertGreaterThan(session.tutorInk.drawing.strokes.count, 20, "real pen strokes, not a text label")
+        XCTAssertTrue(canvas.drawing.strokes.isEmpty, "the student's own canvas never holds the tutor's ink")
 
         let request = client.solveRequests.last
         XCTAssertEqual(request?.action, "solve")
@@ -117,71 +146,157 @@ final class ShowMeSessionTests: XCTestCase {
         XCTAssertEqual(logRecords("show_me_shown").first?["stored"] as? Bool, true)
     }
 
-    func testTheLogHoldsLabelsAndCountsNeverTheStatementTheStepsOrTheAnswer() async {
+    func testNextWritesOneLineAtATimeInOrderAndTheAnswerComesLast() async {
         await makeSession()
-        session.showMeHow()
-        await waitUntil("the steps show") { self.isShown() }
-        session.showMe.tryOneLikeIt()
-        await waitUntil("the problem is made") { !self.logRecords("like_it_ready").isEmpty }
-        let text = showMeLogText()
-        XCTAssertFalse(text.isEmpty)
-        for secret in ["Row step number", "a line of the elimination", "(1, 2, 3)", "Gaussian", "x + y + z", "Solve 5x"] {
-            XCTAssertFalse(text.contains(secret), "the show-me log must not contain: \(secret)")
-        }
+        await showFirstStep()
+        XCTAssertEqual(session.tutorInk.lines.count, 1, "the second step waits for Next")
+        await pressNext(untilWritten: 2)
+        XCTAssertEqual(session.tutorInk.lines.map(\.id), [1, 2], "numbers are stable and in order")
+        for count in 3...8 { await pressNext(untilWritten: count) }
+        XCTAssertTrue(session.showMe.isFinished)
+        XCTAssertEqual(session.tutorInk.lines.map(\.kind), Array(repeating: .step, count: 7) + [.answer])
+        XCTAssertEqual(session.tutorInk.lines.map(\.text), steps + [answer])
+
+        session.showMeNext(source: "test")
+        XCTAssertEqual(session.tutorInk.lines.count, 8, "a ninth line is never written")
+        XCTAssertEqual(logRecords("show_me_next_ignored").last?["why"] as? String, "all_lines_written")
+        XCTAssertEqual(logRecords("tutor_ink_finished").count, 8)
+        XCTAssertEqual(logRecords("tutor_ink_started").first?["purpose"] as? String, "show_me")
     }
 
-    func testAnOwnProblemSendsItsTypedTextAndAPracticeProblemItsReferenceAndItsStatement() async {
-        let own = Problem.own(courseSlug: "bc-math-9-unit-3", text: "7x - 4 = 3x + 16")
-        await makeSession(problem: own, courseSlug: nil)
+    func testNextWhileALineIsBeingWrittenIsIgnoredAndLogged() async {
+        await makeSession()
         session.showMeHow()
-        await waitUntil("the steps show") { self.isShown() }
-        XCTAssertEqual(client.solveRequests.last?.course, "bc-math-9-unit-3", "an own problem's course is in its id")
-        XCTAssertEqual(client.solveRequests.last?.problemId, "own:bc-math-9-unit-3")
-        XCTAssertEqual(client.solveRequests.last?.problemText, "7x - 4 = 3x + 16")
-        XCTAssertNil(client.solveRequests.last?.problemRef)
+        await waitUntil("the solution arrives") { self.session.showMe.phase == .writing }
+        await waitUntil("the pen is down on step 1") { self.session.tutorInk.isWriting || self.session.showMe.written == 1 }
+        if session.tutorInk.isWriting {
+            session.showMeNext(source: "test")
+            XCTAssertEqual(logRecords("show_me_next_ignored").last?["why"] as? String, "still_writing")
+        }
+        await waitUntil("step 1 is written") { self.session.showMe.written == 1 }
+        XCTAssertEqual(session.tutorInk.lines.count, 1)
+    }
+
+    func testOnABlankPageTheTutorStartsAtTheTopOfThePageAndOnAWrittenPageUnderTheStudentsLastLineLeftAlignedWithIt() async {
+        await makeSession()
+        await showFirstStep()
+        let blank = session.tutorInk.lines[0].plan.box
+        XCTAssertGreaterThanOrEqual(blank.minY, PageGeometry.homeReserve, "on the first screen, not above it")
+        XCTAssertLessThan(blank.minY, PageGeometry.homeReserve + 200, "at the top of the page")
+        XCTAssertGreaterThanOrEqual(blank.minX, PageGeometry.homeReserve + 70, "clear of the tool rail")
         session.stop()
 
-        let practice = Problem.practice(courseSlug: "bc-math-9-unit-3", promptPlain: "Solve 3x + 2 = 14", ref: "sealed-ref-1")
-        await makeSession(problem: practice, courseSlug: nil)
-        session.showMeHow()
-        await waitUntil("the steps show") { self.isShown() }
-        XCTAssertEqual(client.solveRequests.last?.problemRef, "sealed-ref-1")
-        XCTAssertEqual(client.solveRequests.last?.problemText, "Solve 3x + 2 = 14")
-        XCTAssertEqual(logRecords("show_me_requested").last?["kind"] as? String, "teach")
+        await makeSession()
+        canvas.drawing = PKDrawing(strokes: [penStroke(x: 3100, y: 3100, at: 1), penStroke(x: 3100, y: 3200, at: 2), penStroke(x: 3100, y: 3300, at: 3)])
+        session.drawingDidChange()
+        let studentBottom = canvas.drawing.strokes.map { $0.renderBounds.maxY }.max() ?? 0
+        await showFirstStep()
+        let written = session.tutorInk.lines[0].plan.box
+        XCTAssertGreaterThan(written.minY, studentBottom, "under the last line")
+        XCTAssertEqual(written.minX, 3100, accuracy: 6, "left-aligned with the student's work")
+        XCTAssertEqual(canvas.drawing.strokes.count, 3, "the student's ink is untouched")
+        // The next step goes under the first, in the same column.
+        await pressNext(untilWritten: 2)
+        let second = session.tutorInk.lines[1].plan.box
+        XCTAssertGreaterThan(second.minY, written.maxY - 1)
+        XCTAssertEqual(second.minX, written.minX, accuracy: 8)
     }
 
-    func testClosingAndOpeningAgainShowsTheSameSolutionWithoutAskingAgain() async {
+    func testThePageGrowsToHoldTheTutorsInkAndSnapshotsOfThePageHoldTheStudentsInkOnly() async {
         await makeSession()
-        session.showMeHow()
-        await waitUntil("the steps show") { self.isShown() }
-        session.showMe.close()
-        XCTAssertEqual(session.showMe.phase, .closed)
-        session.showMeHow()
-        await waitUntil("the steps show again") { self.isShown() }
-        XCTAssertEqual(client.solveRequests.count, 1, "no second model call for the same page")
-        XCTAssertEqual(logRecords("show_me_reopened").count, 1)
+        canvas.drawing = PKDrawing(strokes: [penStroke(x: 3100, y: 3100, at: 1)])
+        session.drawingDidChange()
+        await showFirstStep()
+        for count in 2...8 { await pressNext(untilWritten: count) }
+        let tutorBox = session.tutorInk.bounds!
+        XCTAssertGreaterThan(canvas.contentSize.height, tutorBox.maxY * canvas.zoomScale, "a screen of paper is kept below the tutor's last line")
+
+        let lines = LineGrouper().group(TutorSession.inkStrokes(from: canvas.drawing))
+        XCTAssertEqual(lines.count, 1, "the line grouper sees the student's one line, not the eight of the tutor")
+        XCTAssertEqual(canvas.drawing.strokes.count, 1)
+        XCTAssertGreaterThan(session.tutorInk.drawing.strokes.count, 100)
     }
 
-    func testNotCheckedAndFailedAreTheirOwnStatesTheNextTryIsFreshAndNothingUncheckedIsShown() async {
+    // MARK: - What a consult and an ask know about the tutor's ink
+
+    func testAConsultCarriesEveryTutorLineNumberedAndNothingBeforeTheTutorWrote() async {
+        await makeSession(live: true)
+        client.consultAnswersShowMe(false)
+        sayAndDelegate("is my last line right", id: "item_1")
+        await waitUntil("the first consult") { self.client.consultRequests.count == 1 }
+        XCTAssertNil(client.consultRequests[0].tutorWrote, "nothing written yet, nothing sent")
+
+        await showFirstStep()
+        await pressNext(untilWritten: 2)
+        sayAndDelegate("what did you mean by your second line", id: "item_2")
+        await waitUntil("the second consult") { self.client.consultRequests.count == 2 }
+        let wrote = client.consultRequests[1].tutorWrote
+        XCTAssertEqual(wrote, [TutorWroteWire(n: 1, kind: "step", text: steps[0]), TutorWroteWire(n: 2, kind: "step", text: steps[1])])
+    }
+
+    func testTheTutorWroteListCoversEveryLineTheSchemaAllowsNotTheLastEight() async {
         await makeSession()
-        client.answerSolve(.success(FakeTutorClient.notChecked()))
-        session.showMeHow()
-        await waitUntil("not checked") { self.session.showMe.phase == .notChecked }
-        XCTAssertEqual(logRecords("show_me_not_checked").first?["reason"] as? String, "not_checked")
+        await showFirstStep()
+        for count in 2...8 { await pressNext(untilWritten: count) }
+        let wrote = session.tutorInk.tutorWrote()
+        XCTAssertEqual(wrote.count, 8, "all of them: seven steps and the answer")
+        XCTAssertEqual(wrote.map(\.n), Array(1...8))
+        XCTAssertEqual(wrote.last?.kind, "answer")
+        XCTAssertTrue(wrote.allSatisfy { $0.text.count <= 200 })
+    }
 
-        client.answerSolve(.failure(TutorError.timedOut))
-        session.showMeHow()
-        await waitUntil("failed") { if case .failed = self.session.showMe.phase { return true } else { return false } }
+    // MARK: - Clear tutor ink
 
-        client.answerSolve(.success(FakeTutorClient.solved(steps: steps, finalAnswer: "(x, y, z) = (1, 2, 3)")))
+    func testClearTutorInkTakesEverythingOffStopsTheSolutionAndShowMeStartsAgainWithoutAskingAgain() async {
+        await makeSession()
+        await showFirstStep()
+        await pressNext(untilWritten: 2)
+        session.clearTutorInk()
+        XCTAssertTrue(session.tutorInk.isEmpty)
+        XCTAssertEqual(session.tutorInk.drawing.strokes.count, 0)
+        XCTAssertEqual(session.showMe.phase, .idle)
+        XCTAssertEqual(logRecords("tutor_ink_cleared").first?["lines"] as? Int, 2)
+        session.showMeNext(source: "test")
+        XCTAssertTrue(session.tutorInk.isEmpty, "Next has nothing to continue")
+
         session.showMeHow()
-        await waitUntil("the steps show") { self.isShown() }
-        XCTAssertEqual(client.solveRequests.count, 3, "a refusal and a failure are never cached")
+        await waitUntil("step 1 again") { self.session.showMe.written == 1 }
+        XCTAssertEqual(client.solveRequests.count, 1, "the same solution: no second request")
+        XCTAssertEqual(session.tutorInk.lines.map(\.id), [1], "numbering starts again on a clear page")
+    }
+
+    func testErasingThePageAlsoClearsTheTutorsInk() async {
+        await makeSession()
+        await showFirstStep()
+        session.erasePage()
+        XCTAssertTrue(session.tutorInk.isEmpty)
+        XCTAssertEqual(logRecords("tutor_ink_cleared").first?["why"] as? String, "page_erased")
+    }
+
+    // MARK: - A page re-anchor moves the tutor's ink with the page
+
+    func testAReanchorMovesTheTutorsInkByTheSameShiftAsTheStudents() async {
+        await makeSession()
+        canvas.drawing = PKDrawing(strokes: [penStroke(x: 3100, y: 3100, at: 1)])
+        session.drawingDidChange()
+        await showFirstStep()
+        let before = session.tutorInk.lines[0].plan.box
+        let drawingBefore = session.tutorInk.drawing.strokes.first?.renderBounds
+        // Ink written far to the left is within a screen of the edge: the whole page moves right by a whole number of hundreds.
+        canvas.drawing = PKDrawing(strokes: canvas.drawing.strokes + [penStroke(x: 100, y: 3100, at: 2)])
+        session.drawingDidChange()
+        let after = session.tutorInk.lines[0].plan.box
+        let shift = after.minX - before.minX
+        XCTAssertGreaterThan(shift, 1_000, "the tutor's ink moved right with the page")
+        XCTAssertEqual(shift.truncatingRemainder(dividingBy: 100), 0, accuracy: 0.001, "re-anchor shifts are whole hundreds")
+        XCTAssertEqual(after.minY, before.minY, accuracy: 0.001)
+        XCTAssertEqual(session.tutorInk.drawing.strokes.first?.renderBounds.minX ?? 0, (drawingBefore?.minX ?? 0) + shift, accuracy: 0.5, "the drawn strokes moved too")
+        XCTAssertEqual(logRecords("page_reanchored").count, 1)
     }
 
     // MARK: - What the voice hears
 
-    func testTheLiveVoiceHearsNothingWhileItLoadsThenTheStepsAsQuietContextAndOneWalkthroughLine() async {
+    func testTheLiveVoiceHearsNothingWhileItLoadsThenOneStepAtATimeAndNeverTheWholeSolution() async {
         await makeSession(live: true)
         let before = commentary().count
         client.holdSolves(true)
@@ -189,21 +304,22 @@ final class ShowMeSessionTests: XCTestCase {
         await waitUntil("loading") { self.isLoading() }
         try? await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(commentary().count, before, "nothing is said while the solution loads")
-        XCTAssertTrue(thinking().filter { $0.contains("Row step number") }.isEmpty)
 
         client.holdSolves(false)
-        await waitUntil("the walkthrough line") { self.commentary().contains { $0.content == LiveContext.showMeWalkthrough } }
-        let parts = thinking().filter { $0.contains("Worked solution now on the student's screen") }
-        XCTAssertFalse(parts.isEmpty)
-        XCTAssertTrue(parts.allSatisfy { $0.count <= LiveClientEvent.maxTextCharacters })
-        XCTAssertTrue(parts.joined().contains("Row step number 7"), "every step reaches the voice")
-        XCTAssertEqual(commentary().filter { $0.content == LiveContext.showMeWalkthrough }.count, 1, "said once")
-        let walkthrough = commentary().first { $0.content == LiveContext.showMeWalkthrough }
-        XCTAssertNil(walkthrough?.delegation, "the button path is not an answer to a delegation")
+        await waitUntil("step one's line") { self.commentary().contains { $0.content == self.stepLine(1) } }
+        XCTAssertEqual(commentary().filter { $0.content == self.stepLine(1) }.count, 1, "said once")
+        XCTAssertNil(commentary().first { $0.content == self.stepLine(1) }?.delegation, "the button path is not an answer to a delegation")
+        XCTAssertFalse(commentary().contains { $0.content.contains(steps[1]) }, "step two is not given to the voice before Next")
+        XCTAssertTrue(thinking().filter { $0.contains("Worked solution now") || $0.contains(steps[3]) }.isEmpty, "the whole solution is never pushed")
         XCTAssertEqual(logRecords("show_me_voice").first?["via"] as? String, "live")
+
+        await waitUntil("step 1 is written") { self.session.showMe.written == 1 }
+        await pressNext(untilWritten: 2)
+        await waitUntil("step two's line") { self.commentary().contains { $0.content == self.stepLine(2) } }
+        XCTAssertFalse(commentary().contains { $0.content.contains(steps[2]) }, "and step three waits for its Next")
     }
 
-    func testWithoutLiveTheBaseVoiceSaysOneShortLineOnceTheStepsShow() async {
+    func testWithoutLiveTheBaseVoiceSaysOneShortLineForEachStepAndReadsNoMaths() async {
         await makeSession()
         client.holdSolves(true)
         session.showMeHow()
@@ -212,9 +328,10 @@ final class ShowMeSessionTests: XCTestCase {
         client.holdSolves(false)
         await waitUntil("the line is said") { !self.logRecords("show_me_voice").isEmpty }
         XCTAssertEqual(logRecords("show_me_voice").first?["via"] as? String, "speech_output")
+        XCTAssertEqual(logRecords("show_me_voice").first?["purpose"] as? String, "show_me_step")
     }
 
-    func testASpokenRequestOnABlankPageReachesTheRouterOpensThePanelAndAnswersTheDelegationOnceAfterTheStepsShow() async {
+    func testASpokenRequestOnABlankPageReachesTheRouterWritesStepOneAndAnswersTheDelegationOnceWithIt() async {
         await makeSession(live: true)
         XCTAssertTrue(canvas.drawing.strokes.isEmpty, "the page is blank")
         client.consultAnswersShowMe(true)
@@ -228,32 +345,53 @@ final class ShowMeSessionTests: XCTestCase {
         XCTAssertFalse(asked.imagePngBase64.isEmpty, "a blank page is still a picture")
         XCTAssertEqual(logRecords("live_consult_blank_page").count, 1)
 
-        await waitUntil("the panel is loading") { self.isLoading() }
+        await waitUntil("loading") { self.isLoading() }
         try? await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertTrue(commentary().filter { $0.delegation == "item_1" }.isEmpty, "the delegation waits while the steps load, and the voice says nothing")
 
         client.holdSolves(false)
         await waitUntil("the delegation is answered") { self.commentary().contains { $0.delegation == "item_1" } }
-        XCTAssertTrue(isShown())
-        let answers = commentary().filter { $0.delegation == "item_1" }
-        XCTAssertEqual(answers.map { $0.content }, [LiveContext.showMeWalkthrough], "answered once, with the walkthrough")
-        XCTAssertTrue(thinking().joined().contains("Row step number 1"), "the steps came first, as quiet context")
+        await waitUntil("step one is written") { self.session.showMe.written == 1 }
+        XCTAssertEqual(commentary().filter { $0.delegation == "item_1" }.map { $0.content }, [stepLine(1)], "answered once, with step one only")
         XCTAssertEqual(logRecords("show_me_requested").first?["source"] as? String, "voice")
-        XCTAssertEqual(logRecords("show_me_voice_answered").first?["outcome"] as? String, "shown")
-        XCTAssertEqual(commentary().filter { $0.content == LiveContext.showMeWalkthrough }.count, 1, "no second spoken start instruction")
+        XCTAssertEqual(logRecords("show_me_voice_answered").first?["outcome"] as? String, "writing")
     }
 
-    func testANotCheckedSolutionIsAnsweredAsThatAndNeverAsOnScreen() async {
+    func testSayingNextToTheVoiceWritesTheNextStepAndAnswersTheDelegationWithIt() async {
+        await makeSession(live: true)
+        client.consultAnswersShowMe(true)
+        sayAndDelegate("show me how", id: "item_1")
+        await waitUntil("step one is written") { self.session.showMe.written == 1 }
+
+        client.consultAnswersShowMe(false)
+        client.consultAnswersShowMeNext(true)
+        sayAndDelegate("next", id: "item_2")
+        await waitUntil("step two is written") { self.session.showMe.written == 2 }
+        XCTAssertEqual(commentary().filter { $0.delegation == "item_2" }.map { $0.content }, [stepLine(2)])
+        XCTAssertEqual(client.consultRequests.last?.tutorWrote?.map(\.n), [1], "the page reader was told what is on the page when next was said")
+        XCTAssertEqual(logRecords("show_me_next_routed").count, 1)
+    }
+
+    func testNextSaidWhileNothingIsShownIsAnsweredAsThatAndWritesNothing() async {
+        await makeSession(live: true)
+        client.consultAnswersShowMeNext(true)
+        sayAndDelegate("next", id: "item_1")
+        await waitUntil("answered") { self.commentary().contains { $0.delegation == "item_1" } }
+        XCTAssertEqual(commentary().first { $0.delegation == "item_1" }?.content, LiveContext.showMeNothingToContinue)
+        XCTAssertTrue(session.tutorInk.isEmpty)
+        XCTAssertTrue(client.solveRequests.isEmpty)
+    }
+
+    func testANotCheckedSolutionIsAnsweredAsThatAndNothingIsWritten() async {
         await makeSession(live: true)
         client.consultAnswersShowMe(true)
         client.answerSolve(.success(FakeTutorClient.notChecked()))
         sayAndDelegate("show me how")
         await waitUntil("the delegation is answered") { self.commentary().contains { $0.delegation == "item_1" } }
         XCTAssertEqual(session.showMe.phase, .notChecked)
-        let answer = commentary().first { $0.delegation == "item_1" }?.content ?? ""
-        XCTAssertEqual(answer, LiveContext.showMeNotChecked)
-        XCTAssertFalse(answer.contains("is on the student's screen now"))
-        XCTAssertTrue(thinking().filter { $0.contains("Worked solution now on the student's screen") }.isEmpty, "no steps were given to the voice")
+        XCTAssertEqual(commentary().first { $0.delegation == "item_1" }?.content, LiveContext.showMeNotChecked)
+        XCTAssertTrue(session.tutorInk.isEmpty, "nothing unchecked is ever written")
+        XCTAssertEqual(session.statusMessage, LiveContext.showMeNotCheckedCaption)
     }
 
     func testAFailedSolveIsAnsweredAsFailedAndTheVoiceStillGetsOneAnswerOnly() async {
@@ -263,26 +401,81 @@ final class ShowMeSessionTests: XCTestCase {
         sayAndDelegate("I give up, show me")
         await waitUntil("the delegation is answered") { self.commentary().contains { $0.delegation == "item_1" } }
         XCTAssertEqual(commentary().filter { $0.delegation == "item_1" }.map { $0.content }, [LiveContext.showMeFailed])
-        if case .failed = session.showMe.phase {} else { XCTFail("the panel says it failed: \(session.showMe.phase)") }
+        if case .failed = session.showMe.phase {} else { XCTFail("the session says it failed: \(session.showMe.phase)") }
+        XCTAssertTrue(session.tutorInk.isEmpty)
     }
 
-    func testAnOrdinaryPageReportStillGoesToTheVoiceAsWordsAndNoPanelOpens() async {
+    func testAnOrdinaryPageReportStillGoesToTheVoiceAsWordsAndNothingIsWritten() async {
         await makeSession(live: true)
         client.consultAnswersShowMe(false)
         sayAndDelegate("is my last line right")
         await waitUntil("the report is answered") { self.commentary().contains { $0.delegation == "item_1" } }
         XCTAssertEqual(commentary().first { $0.delegation == "item_1" }?.content, "Line two has a sign slip.")
-        XCTAssertEqual(session.showMe.phase, .closed)
+        XCTAssertEqual(session.showMe.phase, .idle)
+        XCTAssertTrue(session.tutorInk.isEmpty)
         XCTAssertTrue(client.solveRequests.isEmpty)
         XCTAssertEqual(client.consultRequests.first?.showMeOk, true)
+    }
+
+    // MARK: - Failure states and the log
+
+    func testNotCheckedAndFailedAreTheirOwnStatesTheNextTryIsFreshAndNothingUncheckedIsWritten() async {
+        await makeSession()
+        client.answerSolve(.success(FakeTutorClient.notChecked()))
+        session.showMeHow()
+        await waitUntil("not checked") { self.session.showMe.phase == .notChecked }
+        XCTAssertEqual(logRecords("show_me_not_checked").first?["reason"] as? String, "not_checked")
+
+        client.answerSolve(.failure(TutorError.timedOut))
+        session.showMeHow()
+        await waitUntil("failed") { if case .failed = self.session.showMe.phase { return true } else { return false } }
+        XCTAssertTrue(session.tutorInk.isEmpty)
+
+        client.answerSolve(.success(FakeTutorClient.solved(steps: steps, finalAnswer: answer)))
+        session.showMeHow()
+        await waitUntil("step one") { self.session.showMe.written == 1 }
+        XCTAssertEqual(client.solveRequests.count, 3, "a refusal and a failure are never cached")
+    }
+
+    func testTheLogHoldsLabelsAndCountsNeverTheStatementTheStepsOrTheAnswer() async {
+        await makeSession()
+        await showFirstStep()
+        for count in 2...8 { await pressNext(untilWritten: count) }
+        session.showMe.tryOneLikeIt()
+        await waitUntil("the problem is made") { !self.logRecords("like_it_ready").isEmpty }
+        let text = showMeLogText()
+        XCTAssertFalse(text.isEmpty)
+        for secret in ["Row step number", "a line of the elimination", "(1, 2, 3)", "Gaussian", "x + y + z", "Solve 5x"] {
+            XCTAssertFalse(text.contains(secret), "the show-me log must not contain: \(secret)")
+        }
+        let finished = logRecords("tutor_ink_finished")
+        XCTAssertEqual(finished.count, 8)
+        for key in ["purpose", "steps", "strokes", "ms", "fallbacks"] { XCTAssertNotNil(finished.first?[key], "tutor_ink_finished has \(key)") }
+    }
+
+    func testAnOwnProblemSendsItsTypedTextAndAPracticeProblemItsReferenceAndItsStatement() async {
+        let own = Problem.own(courseSlug: "bc-math-9-unit-3", text: "7x - 4 = 3x + 16")
+        await makeSession(problem: own, courseSlug: nil)
+        await showFirstStep()
+        XCTAssertEqual(client.solveRequests.last?.course, "bc-math-9-unit-3", "an own problem's course is in its id")
+        XCTAssertEqual(client.solveRequests.last?.problemId, "own:bc-math-9-unit-3")
+        XCTAssertEqual(client.solveRequests.last?.problemText, "7x - 4 = 3x + 16")
+        XCTAssertNil(client.solveRequests.last?.problemRef)
+        session.stop()
+
+        let practice = Problem.practice(courseSlug: "bc-math-9-unit-3", promptPlain: "Solve 3x + 2 = 14", ref: "sealed-ref-1")
+        await makeSession(problem: practice, courseSlug: nil)
+        await showFirstStep()
+        XCTAssertEqual(client.solveRequests.last?.problemRef, "sealed-ref-1")
+        XCTAssertEqual(client.solveRequests.last?.problemText, "Solve 3x + 2 = 14")
+        XCTAssertEqual(logRecords("show_me_requested").last?["kind"] as? String, "teach")
     }
 
     // MARK: - Try one like it
 
     func testTryOneLikeItAsksForAProblemLikeTheOneShownWithNoExampleAndHandsItToTheScreen() async {
         await makeSession()
-        session.showMeHow()
-        await waitUntil("the steps show") { self.isShown() }
+        await showFirstStep()
         var swapped: Problem?
         session.showMe.onPractice = { swapped = $0 }
 
@@ -309,8 +502,7 @@ final class ShowMeSessionTests: XCTestCase {
 
     func testTryOneLikeItNotCheckedAndFailedSayWhyKeepTheSolutionAndOfferAnotherTry() async {
         await makeSession()
-        session.showMeHow()
-        await waitUntil("the steps show") { self.isShown() }
+        await showFirstStep()
         var swapped: Problem?
         session.showMe.onPractice = { swapped = $0 }
 
@@ -319,7 +511,7 @@ final class ShowMeSessionTests: XCTestCase {
         session.showMe.tryOneLikeIt()
         await waitUntil("not checked") { self.session.showMe.next == .notChecked }
         XCTAssertNil(swapped, "an unchecked problem is never shown")
-        XCTAssertTrue(isShown(), "the solution stays")
+        XCTAssertEqual(session.showMe.phase, .writing, "the solution stays")
 
         client.answerPractice(.failure(TutorError.timedOut))
         session.showMe.tryOneLikeIt()
@@ -332,7 +524,7 @@ final class ShowMeSessionTests: XCTestCase {
         XCTAssertEqual(client.practiceRequests.count, 3)
     }
 
-    func testTryOneLikeItDoesNothingBeforeTheStepsShow() async {
+    func testTryOneLikeItDoesNothingBeforeTheSolutionIsBeingWritten() async {
         await makeSession()
         session.showMe.tryOneLikeIt()
         try? await Task.sleep(nanoseconds: 150_000_000)
@@ -350,5 +542,6 @@ final class ShowMeSessionTests: XCTestCase {
         client.holdSolves(false)
         try? await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(commentary().count, before, "a page that was left says nothing")
+        XCTAssertTrue(session.tutorInk.isEmpty)
     }
 }
