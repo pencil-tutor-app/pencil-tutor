@@ -19,12 +19,21 @@ final class TutorInkLayoutTests: XCTestCase {
 
     func testEveryConstructLaysOutExactlyAsThePythonReferenceDoes() throws {
         let cases = try goldens()
-        XCTAssertGreaterThanOrEqual(cases.count, 17)
+        XCTAssertGreaterThanOrEqual(cases.count, 19)
         for golden in cases {
             let name = golden["name"] as! String
-            let result = TutorInkLayout.writeRows(golden["text"] as! String, cap: golden["cap"] as! Double,
-                                                  maxWidth: (golden["max_width"] as! NSNumber).doubleValue,
+            let maxWidth = (golden["max_width"] as! NSNumber).doubleValue
+            let result: InkRows
+            if let minCap = (golden["min_cap"] as? NSNumber)?.doubleValue {
+                // A step with a wide matrix is made smaller, never below min_cap, to fit the line: the cap it ends on is the reference's.
+                let fitted = TutorInkLayout.writeRowsFitting(golden["text"] as! String, cap: golden["cap"] as! Double, maxWidth: maxWidth, minCap: minCap,
+                                                             prefix: golden["prefix"] as? String ?? "", table: table)
+                result = fitted.rows
+                XCTAssertEqual(fitted.cap, (golden["cap_used"] as! NSNumber).doubleValue, accuracy: 0.011, "\(name): the cap it was fitted at")
+            } else {
+                result = TutorInkLayout.writeRows(golden["text"] as! String, cap: golden["cap"] as! Double, maxWidth: maxWidth,
                                                   prefix: golden["prefix"] as? String ?? "", table: table)
+            }
             let paths = TutorInkLayout.paths(result, origin: .zero)
             XCTAssertEqual(result.rows.count, golden["rows"] as? Int, "\(name): rows")
             XCTAssertEqual(paths.count, golden["polylines"] as? Int, "\(name): polylines")

@@ -84,4 +84,95 @@ final class TutorInkGalleryTests: XCTestCase {
             if let directory { try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")) }
         }
     }
+
+    // MARK: - la-02 written, and a correction at the size of the writing it corrects
+
+    private func writeGalleryPicture(strokes: [PKStroke], studentStrokes: [PKStroke] = [], size: CGSize, title: String, name: String, edgeAt: CGFloat? = nil) throws {
+        let directory = ProcessInfo.processInfo.environment["TUTOR_INK_GALLERY_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+        if let directory { try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.opaque = true
+        func image(_ drawing: PKDrawing) -> UIImage {
+            var result = UIImage()
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                result = drawing.image(from: CGRect(origin: .zero, size: size), scale: 2)
+            }
+            return result
+        }
+        let tutor = image(PKDrawing(strokes: strokes))
+        let student = studentStrokes.isEmpty ? nil : image(PKDrawing(strokes: studentStrokes))
+        let png = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            if let edgeAt {
+                UIColor(white: 0.85, alpha: 1).setFill()
+                context.fill(CGRect(x: edgeAt, y: 0, width: 1, height: size.height))
+            }
+            student?.draw(in: CGRect(origin: .zero, size: size))
+            tutor.draw(in: CGRect(origin: .zero, size: size))
+            (title as NSString).draw(at: CGPoint(x: 24, y: 14), withAttributes: [.font: UIFont.systemFont(ofSize: 15, weight: .medium), .foregroundColor: UIColor.darkGray])
+        }
+        XCTAssertGreaterThan(png.count, 4_000, "\(name): the picture is not blank")
+        let attachment = XCTAttachment(uniformTypeIdentifier: "public.png", name: name, payload: png, userInfo: nil)
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let directory { try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")) }
+    }
+
+    /// The page of the first silent run on the iPad, written with the layout that fixes it: la-02's eight lines on a 1080 pt wide screen (the grey
+    /// line is the right margin), each step below the real ink of the one above, nothing past the margin.
+    func testDrawTheLa02SolutionFullyWrittenOnA1080PointPage() throws {
+        let table = try XCTUnwrap(TutorGlyphTable.bundled)
+        let ink = PKInk(.pen, color: TutorInkPage.inkColour)
+        let visible = CGRect(x: 0, y: 0, width: 1080, height: 810)
+        var strokes: [PKStroke] = []
+        var boxes: [CGRect] = []
+        var bottom: CGFloat?
+        for line in La02Fixture.lines {
+            let top = TutorInkFlow.top(after: bottom, firstTop: 60, cap: 24)
+            let plan = TutorInkFlow.step(text: line.text, prefix: line.prefix, cap: 24, left: 80, top: top, visible: visible, table: table)
+            XCTAssertLessThanOrEqual(plan.box.maxX, visible.maxX - TutorInkFlow.rightMargin + 0.5, "past the margin: \(line.prefix)")
+            for stroke in plan.strokes {
+                strokes.append(PenStroke.make(points: stroke.points, forces: stroke.forces, times: stroke.times, ink: ink, width: TutorInkPage.penWidth, createdAt: Date()))
+            }
+            boxes.append(plan.box)
+            bottom = max(bottom ?? 0, plan.box.maxY)
+        }
+        for (above, below) in zip(boxes, boxes.dropFirst()) { XCTAssertLessThan(above.maxY, below.minY, "two steps overlap") }
+        try writeGalleryPicture(strokes: strokes, size: CGSize(width: 1080, height: (bottom ?? 0) + 40), title: "la-02 written on a 1080 pt wide page (grey: the right margin)",
+                                name: "tutor-ink-ipad-la02-written", edgeAt: visible.maxX - TutorInkFlow.rightMargin)
+    }
+
+    /// The correction from the iPad run, at the size of the student's writing: a big black "x = 3" in a 6 pt pen, the "3" struck, the right term above it as
+    /// tall as the "3" and as thick as the student's pen.
+    func testDrawACorrectionAtTheSizeOfTheStudentsWriting() throws {
+        let table = try XCTUnwrap(TutorGlyphTable.bundled)
+        let black = PKInk(.pen, color: .black)
+        var student: [PKStroke] = []
+        for (text, top) in [("3x = 6", 120.0), ("x = 3", 250.0)] {
+            let plan = TutorInkScribe.plan(text: text, cap: 44, maxWidth: 700, origin: CGPoint(x: 120, y: top + 44), table: table)
+            for stroke in plan.strokes {
+                student.append(PenStroke.make(points: stroke.points, forces: stroke.forces, times: stroke.times, ink: black, width: 6, createdAt: Date()))
+            }
+        }
+        let inkStrokes = student.enumerated().map { InkStroke(id: $0.offset, bounds: $0.element.renderBounds, createdAt: Date(timeIntervalSince1970: Double($0.offset))) }
+        let lines = LineGrouper().group(inkStrokes)
+        XCTAssertEqual(lines.count, 2)
+        let line = try XCTUnwrap(lines.last)
+        let tags = InkTagger.tags(for: line, strokes: inkStrokes)
+        XCTAssertEqual(tags.count, 3, "x, =, 3")
+        let struck = try XCTUnwrap(tags.last)
+        let visible = CGRect(x: 0, y: 0, width: 1080, height: 810)
+        let correction = TutorInkFlow.correction(struck: [struck.box], typicalHeight: TutorInkFlow.typicalHeight(of: tags), replacement: "2", penWidth: 6, visible: visible, table: table)
+        let replacementHeight = try XCTUnwrap(TutorInkScribe.bounds(of: correction.writing.strokes.map(\.points))).height
+        XCTAssertGreaterThanOrEqual(replacementHeight / struck.box.height, 0.8)
+        XCTAssertLessThanOrEqual(replacementHeight / struck.box.height, 1.2)
+        let teal = PKInk(.pen, color: TutorInkPage.inkColour)
+        let tutor = correction.plan.strokes.map {
+            PenStroke.make(points: $0.points, forces: $0.forces, times: $0.times, ink: teal, width: $0.width > 0 ? $0.width : TutorInkPage.penWidth, createdAt: Date())
+        }
+        try writeGalleryPicture(strokes: tutor, studentStrokes: student, size: CGSize(width: 760, height: 380), title: "a correction as tall as the struck ink, in the student's pen width",
+                                name: "tutor-ink-ipad-correction-scale")
+    }
 }
