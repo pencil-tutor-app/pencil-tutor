@@ -2,6 +2,8 @@
 
 Revision 3, 2026-11-28. Review 1 REDO, review 2 CUT; the decisions below win over anything after them.
 
+**Built** on branch `tutor-ink` (PR #9). Evidence: `docs/evals/2026-11-28-tutor-ink-inventory.md` (characters, constructs, glyph coverage test), `docs/evals/2026-11-28-tutor-ink-correct-eval.md` (the pointing score on hand-annotated pages, the check, cost), the ink pictures in `docs/evals/assets/tutor-ink-*`, `docs/ipad-teach-mode.md` (how it works, what is unverified) and `docs/how-to-run.md` (the silent device QA sequences). Spoken behaviour (the voice explaining each step, "next" by voice, interruption, pacing) is **unverified** until an audible run is recorded; the pen's pace and look on a real iPad are unverified until the device QA is done.
+
 ## Decisions of Revision 3 (after review 2, CUT)
 
 1. **The correction check sees what is drawn.** The second call gets the tagged page picture, the problem statement, every earlier line of the student's work as read, the original flagged line, the chosen tags and the exact replacement, and answers whether striking those tags and writing that replacement makes the line right given the work so far. It does not only compare two transcribed lines.
