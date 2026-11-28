@@ -402,7 +402,7 @@ describe("live-session on a practice problem", () => {
     assert.match(LIVE_TEACH_NOTE, /Never say its final answer/);
     assert.match(LIVE_TEACH_NOTE, /in digits or in words/);
     assert.match(LIVE_TEACH_NOTE, /Until a look at the page shows/);
-    assert.match(LIVE_TEACH_NOTE, /worked solution is on their screen/);
+    assert.match(LIVE_TEACH_NOTE, /a step of the worked solution is being written on their page/);
     assert.deepEqual([lastLog().problem_kind, lastLog().reference], ["teach", "accepted"]);
     assert.ok(!buildLiveInstructions(teachProblem()).includes(ANSWER));
   });

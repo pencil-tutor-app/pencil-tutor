@@ -66,13 +66,15 @@ private struct ProblemPage: View {
             // Both ignore the safe area, so their frames are identical and a mark stays on its line.
             InkCanvas(session: session, rail: rail)
                 .ignoresSafeArea()
+            // The tutor's own writing: a second canvas, no touches, that follows the page exactly (never inside the student's drawing).
+            TutorInkLayer(ink: session.tutorInk, viewport: session.viewport)
+                .ignoresSafeArea()
             MarksOverlay(marks: session.marks, viewport: session.viewport, onNotAMistake: { session.markNotAMistake($0) })
                 .ignoresSafeArea()
             chrome
             if let lesson {
                 LessonSidePanel(lesson: lesson)
             }
-            ShowMeSidePanel(showMe: session.showMe, statement: session.problem.promptParts, onRetry: { session.showMeHow() })
             // The rail keeps to the safe area and sits right under the Back button, left of the problem card.
             ToolRailView(model: rail)
                 .padding(.leading, ChromeMetrics.edge)
@@ -256,9 +258,11 @@ private struct ProblemPage: View {
             .disabled(account.isBlocked)
             .accessibilityIdentifier("showMeHowButton")
 
+            ShowMeFollowUps(showMe: session.showMe, ink: session.tutorInk, onNext: { session.showMeNext(source: "button") },
+                            onLikeIt: { session.tryOneLikeIt() })
+
             if let lesson {
                 Button {
-                    session.showMe.close()
                     lesson.openPanel()
                 } label: {
                     PillLabel(full: "Lesson", short: "Lesson", symbol: "book", fill: Color.gray.opacity(0.18), foreground: .primary)
@@ -270,6 +274,7 @@ private struct ProblemPage: View {
             iconButton("Clear marks", symbol: "xmark.circle", id: "clearMarksButton", disabled: session.marks.isEmpty) {
                 session.clearMarks()
             }
+            TutorInkClearButton(ink: session.tutorInk) { session.clearTutorInk() }
             iconButton("Erase page", symbol: "trash", id: "erasePageButton", role: .destructive) {
                 session.erasePage()
             }
@@ -372,6 +377,56 @@ private struct ProblemPage: View {
         .buttonStyle(.plain)
         .disabled(off)
         .accessibilityIdentifier("tapToTalkButton")
+    }
+}
+
+/// Next and Try one like it, in the action pill, while the tutor is writing a worked solution on the page: Next when lines are still to
+/// come (it waits while one is being written), Try one like it once every line is down. Nothing at all otherwise. Its own view because it
+/// follows `ShowMeSession` and the tutor's ink, which the page itself does not observe.
+private struct ShowMeFollowUps: View {
+    @ObservedObject var showMe: ShowMeSession
+    @ObservedObject var ink: TutorInkPage
+    let onNext: () -> Void
+    let onLikeIt: () -> Void
+
+    var body: some View {
+        if showMe.canWriteNext {
+            Button(action: onNext) {
+                PillLabel(full: "Next", short: "Next", symbol: "arrow.right.circle", fill: Color.green)
+            }
+            .buttonStyle(.plain)
+            .disabled(ink.isWriting)
+            .accessibilityIdentifier("showMeNextButton")
+        }
+        if showMe.isFinished {
+            Button(action: onLikeIt) {
+                PillLabel(full: showMe.next == .preparing ? "Getting one ready..." : "Try one like it", short: showMe.next == .preparing ? "Getting..." : "Like it",
+                          widestFull: "Getting one ready...", widestShort: "Getting...", spoken: "Try one like it", symbol: "pencil.tip",
+                          fill: Color.accentColor, busy: showMe.next == .preparing)
+            }
+            .buttonStyle(.plain)
+            .disabled(showMe.next == .preparing)
+            .accessibilityIdentifier("tryOneLikeItButton")
+        }
+    }
+}
+
+/// "Clear tutor ink": one button that takes everything the tutor wrote off the page. It is in the pill only while the tutor has ink on the
+/// page, so the pill is exactly as wide as before until then (a wider pill in portrait ran into the tool rail, caught by
+/// testFloatingChromeFitsInPortraitAndLandscape on CI run 46170354319).
+private struct TutorInkClearButton: View {
+    @ObservedObject var ink: TutorInkPage
+    let action: () -> Void
+
+    var body: some View {
+        if !ink.isEmpty {
+            Button(action: action) {
+                PillIconLabel(symbol: "pencil.slash", tint: .primary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Clear tutor ink")
+            .accessibilityIdentifier("clearTutorInkButton")
+        }
     }
 }
 

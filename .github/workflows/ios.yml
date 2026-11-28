@@ -119,7 +119,10 @@ jobs:
 
       # -collect-test-diagnostics never: on a failure xcodebuild otherwise spends ~10 minutes trying to pull a
       # sysdiagnose from the simulator and then times out (run 43849954749). The xcresult and logs still upload.
+      # TEST_RUNNER_TUTOR_INK_GALLERY_DIR: the gallery test (TutorInkGalleryTests) writes the tutor's ink for every construct as PNG files here.
       - name: Unit tests
+        env:
+          TEST_RUNNER_TUTOR_INK_GALLERY_DIR: ${{ github.workspace }}/ios/artifacts/ink-gallery
         run: |
           if ! xcodebuild test-without-building \
               -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
@@ -204,6 +207,14 @@ jobs:
           APP_DATA=$(xcrun simctl get_app_container "$UDID" com.edwardtran.penciltutor data)
           cp "$APP_DATA"/Documents/session-*.jsonl ios/artifacts/release-logs/
           python3 ios/Scripts/check_release_log.py ios/artifacts/release-logs
+
+      - name: Upload the tutor's ink gallery
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tutor-ink-gallery
+          path: ios/artifacts/ink-gallery
+          if-no-files-found: warn
 
       - name: Upload screenshots
         if: always()

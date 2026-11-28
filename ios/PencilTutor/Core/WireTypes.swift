@@ -98,6 +98,8 @@ struct AskRequest: Codable, Equatable {
     var problemRef: String? = nil
     var attempted: Bool? = nil
     var recent: [ConsultTurnWire]? = nil
+    /// The tutor's own ink on the page as text, like `ConsultRequest.tutorWrote`.
+    var tutorWrote: [TutorWroteWire]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -108,6 +110,7 @@ struct AskRequest: Codable, Equatable {
         case problemText = "problem_text"
         case problemRef = "problem_ref"
         case attempted, recent
+        case tutorWrote = "tutor_wrote"
     }
 }
 
@@ -160,9 +163,12 @@ struct ConsultRequest: Codable, Equatable {
     /// Teach-mode practice problems only, like `AskRequest.problemRef` and `AskRequest.attempted`.
     var problemRef: String? = nil
     var attempted: Bool? = nil
-    /// True when this app can open the Show me how panel: only then may the page reader answer `SHOW_ME` (an older app never sends it,
-    /// so it never gets an empty answer).
+    /// True when this app can write the worked solution on the page: only then may the page reader answer `SHOW_ME` (an older app never
+    /// sends it, so it never gets an empty answer).
     var showMeOk: Bool? = nil
+    /// Every line the tutor has written on the page in its own ink, numbered, so "your second line" means something. Left out when the
+    /// tutor has written nothing. Never part of a snapshot: the picture holds the student's ink only.
+    var tutorWrote: [TutorWroteWire]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -174,6 +180,7 @@ struct ConsultRequest: Codable, Equatable {
         case problemRef = "problem_ref"
         case attempted
         case showMeOk = "show_me_ok"
+        case tutorWrote = "tutor_wrote"
     }
 }
 
@@ -186,10 +193,13 @@ struct ConsultResponse: Codable, Equatable {
     var allowance: Allowance? = nil
     /// True when the student asked to be shown how (`answerText` is then empty). Missing means no.
     var showMe: Bool? = nil
+    /// True when the student asked for the next step of what the tutor is writing (`answerText` is then empty). Missing means no.
+    var showMeNext: Bool? = nil
 
     private enum CodingKeys: String, CodingKey {
         case model, allowance
         case showMe = "show_me"
+        case showMeNext = "show_me_next"
         case answerText = "answer_text"
         case drawingRevision = "drawing_revision"
         case requestId = "request_id"

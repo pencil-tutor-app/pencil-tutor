@@ -77,6 +77,11 @@ final class HTTPTutorClient: TutorClient {
         try await post(path: "api/teach", body: request, timeout: 70)
     }
 
+    /// Two advanced-model calls with the page picture: the longest request the app makes.
+    func teachCorrect(_ request: TeachCorrectRequest) async throws -> TeachCorrectResponse {
+        try await post(path: "api/teach", body: request, timeout: 90)
+    }
+
     func memoryStatus() async throws -> MemoryStatusResponse {
         try await send(path: "api/memory", method: "GET", payload: nil, timeout: 15)
     }

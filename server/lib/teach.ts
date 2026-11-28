@@ -2,7 +2,9 @@ import { z } from "zod";
 import { SCRIPTED_TRANSCRIPT } from "./decision.js";
 import { apiKeyFor, ConfigError, missingKeyReason, roleConfig, teachLevel, type Level, type RoleConfig } from "./config.js";
 import { defaultDeps, gate, issueReason, meterActivity, type Deps, type GateOpen } from "./gate.js";
+import { CorrectRequestFields } from "./correct-policy.js";
 import { RequestCtx, readJson } from "./http.js";
+import { checkImage } from "./image.js";
 import { logLine, type LogFields } from "./log.js";
 import { runTranscription } from "./models.js";
 import { MAX_AUDIO_BYTES } from "./ask.js";
@@ -37,6 +39,7 @@ import {
   SolverOutputSchema,
   type Example,
 } from "./teach-policy.js";
+import { checkCorrection, SCRIPTED_CORRECTION, type Correction } from "./teach-correct.js";
 import { runStructured, type StructuredResult } from "./teach-models.js";
 import type { ModelFailure } from "./models.js";
 import { usageFields, type UsageReport } from "./usage.js";
@@ -46,7 +49,8 @@ import { usageFields, type UsageReport } from "./usage.js";
 //   followup  a question about the lesson (typed or spoken) with the last 8 turns, an answer out
 //   practice  one problem on the concept, checked by a blind solver and a comparer, sealed so the watch path can use its solution
 //   solve     Show me how: the full worked solution of a problem the student is on (stored, or written and checked for an own problem)
-// Design: docs/teach-mode-plan.md (Revision 2 wins), docs/show-me-plan.md (Revision 3 wins).
+//   correct   the tutor strikes the wrong term of one flagged line of the student's page and writes the right one: two image calls (point, then check)
+// Design: docs/teach-mode-plan.md (Revision 2 wins), docs/show-me-plan.md (Revision 3 wins), docs/tutor-ink-plan.md (Revision 3 wins) for correct.
 
 const EMPTY_TRANSCRIPT_ANSWER = "I didn't catch that. Please hold the button and ask again.";
 
@@ -85,6 +89,8 @@ const TeachRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("practice"), ...Common, concept: Concept, lesson_text: z.string().max(LIMITS.lessonText), example: ExampleSchema.optional() }),
   // Show me how: resolved like consult resolves its problem (a bank id, an own problem with its text, or a sealed practice reference).
   z.object({ action: z.literal("solve"), ...Common, problem_id: z.string().max(40), problem_text: z.string().optional(), problem_ref: z.string().max(6000).optional() }),
+  // The tutor's correction: the page picture with the student's lines numbered and blue tags under each ink cluster of the flagged line.
+  z.object({ action: z.literal("correct"), ...Common, ...CorrectRequestFields }),
 ]);
 type TeachRequest = z.infer<typeof TeachRequestSchema>;
 
@@ -179,11 +185,12 @@ export async function handleTeach(request: Request, deps: Deps = defaultDeps()):
   const course = findCourse(req.course);
   if (!course) return ctx.fail(422, "unknown_course", "course is not in the bank", "unknown_course");
   // Sizes and labels only. The concept, the lesson, the problem and the answers are never logged.
-  ctx.note({ action: req.action, course: course.slug, ...(req.action === "solve" ? {} : { concept_chars: req.concept.trim().length }) });
+  ctx.note({ action: req.action, course: course.slug, ...("concept" in req ? { concept_chars: req.concept.trim().length } : {}) });
 
   if (req.action === "explain") return explain(ctx, deps, opened, course, req);
   if (req.action === "followup") return followup(ctx, deps, opened, course, req);
   if (req.action === "solve") return solve(ctx, deps, opened, course, req);
+  if (req.action === "correct") return correct(ctx, deps, opened, req);
   return practice(ctx, deps, opened, course, req);
 }
 
@@ -480,4 +487,63 @@ async function solve(ctx: RequestCtx, deps: Deps, opened: GateOpen, course: Cour
     return respond(null, "not_checked", picked.cfg.model, "solve_not_checked");
   }
   return respond(solution, null, picked.cfg.model, "solution_checked");
+}
+
+// ---------------------------------------------------------------- correct (the tutor strikes a wrong term and writes the right one)
+
+// The student flagged a line (a circle, and "show me"): the picture of their page has numbered tags under each ink cluster of that line.
+// The advanced model, given the page, points at the wrong tags and says what to write; a second, separate call looks at the same page and
+// checks the edit (checkCorrection in teach-correct.ts). Accepted only when both agree; no slip found is 200 correction null with reason
+// no_slip_found (call 2 is not paid for); any other refusal is not_checked, and the voice explains the slip in words. There is no retry and
+// no unchecked fallback. The iPad draws the edit only if drawing_revision (echoed) is still the page's.
+// Logs: kind, image_bytes, flagged_line, tag_count, both calls' usage, the verdict and the two checks as labels, counts of tags and
+// replacement characters, the cost. Never the statement, the lines as read, the replacement, the explanation or anything the student wrote.
+async function correct(ctx: RequestCtx, deps: Deps, opened: GateOpen, req: Of<"correct">): Promise<Response> {
+  const image = checkImage(req.image_png_base64);
+  if (!image.ok) {
+    ctx.note({ image_bytes: image.bytes });
+    return ctx.fail(422, "invalid_image", image.reason, `invalid_image:${image.reason}`);
+  }
+  const resolved = resolveRequestProblem(ctx, deps.env, deps.now?.() ?? new Date(), { problem_id: req.problem_id, problem_text: req.problem_text, problem_ref: req.problem_ref });
+  if (!resolved.ok) return ctx.fail(resolved.status, resolved.error, resolved.reason, resolved.error);
+  const problem = resolved.problem;
+  const kind = problem.own ? "own" : problem.teach ? "practice" : "bank";
+  ctx.note({ ...problemFields(problem), kind, image_bytes: image.image.bytes, flagged_line: req.flagged_line, tag_count: req.tags.length });
+
+  await meterActivity(ctx, opened, "question");
+  const respond = (correction: Correction | null, reason: string | null, model: string, label: string) =>
+    ctx.respond(200, { correction, reason, drawing_revision: req.drawing_revision, model, latency_ms: Date.now() - ctx.startedAt }, "ok", label);
+
+  if (opened.scripted) {
+    ctx.note({ checker: "accepted", tags_returned: SCRIPTED_CORRECTION.tags.length, replacement_chars: SCRIPTED_CORRECTION.replacement.length });
+    return respond(SCRIPTED_CORRECTION, null, "scripted", "scripted_correction");
+  }
+
+  const picked = pick(deps.env, "advanced");
+  if (!picked.ok) return ctx.fail(picked.status, picked.error, picked.reason, picked.error);
+  ctx.note({ level: picked.cfg.level, provider: picked.cfg.provider, model: picked.cfg.model, ...(picked.cfg.effort ? { effort: picked.cfg.effort } : {}) });
+
+  const checked = await checkCorrection(deps, picked, { problem, image: image.image, flaggedLine: req.flagged_line, tags: req.tags });
+  ctx.note({
+    ...prefixed("diagnose_", checked.diagnose),
+    ...prefixed("check_", checked.check),
+    checker: checked.verdict,
+    ...(checked.slipFound === undefined ? {} : { slip_found: checked.slipFound }),
+    ...(checked.strikeOk === undefined ? {} : { strike_ok: checked.strikeOk }),
+    ...(checked.editOk === undefined ? {} : { edit_ok: checked.editOk }),
+    ...(checked.tagsReturned === undefined ? {} : { tags_returned: checked.tagsReturned }),
+    ...(checked.replacementChars === undefined ? {} : { replacement_chars: checked.replacementChars }),
+    est_cost_usd: totalCost([checked.diagnose, checked.check]),
+  });
+  if (checked.failure) return failModel(ctx, checked.failure);
+
+  if (checked.verdict === "no_slip_found") {
+    logEvent(ctx, "correct_no_slip_found", { kind });
+    return respond(null, "no_slip_found", picked.cfg.model, "correct_no_slip_found");
+  }
+  if (!checked.correction) {
+    logEvent(ctx, "correct_not_checked", { kind, checker: checked.verdict });
+    return respond(null, "not_checked", picked.cfg.model, "correct_not_checked");
+  }
+  return respond(checked.correction, null, picked.cfg.model, "correction_checked");
 }

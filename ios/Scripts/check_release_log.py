@@ -38,6 +38,8 @@ REQUIRED_EVENTS = {
     "practice_ready": ["reference", "latency_ms"],
     "lesson_followup": ["chars", "recent_turns", "latency_ms"],
     "show_me_shown": ["latency_ms", "steps"],
+    "tutor_ink_started": ["purpose", "strokes", "fallbacks"],
+    "tutor_ink_finished": ["purpose", "steps", "strokes", "ms", "fallbacks"],
     "like_it_ready": ["latency_ms", "prompt_chars"],
 }
 

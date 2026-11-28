@@ -160,45 +160,71 @@ enum LiveContext {
         if attempted {
             return "The student has now written real work on the practice problem, so the rule about not stating the answer before a try no longer applies. Still prefer a hint, and let them do the working. Their work may have changed since."
         }
-        return "The student has not tried the practice problem yet: there is no finished line of their own work on the page. Do not state the final answer or any line that contains it, and do not work the steps for them, even if they ask, say they give up or ask you to just tell them. Say you will check each line as they write, and give a hint about where to start. The one exception: if you are told the worked solution is on the student's screen, walk them through it."
+        return "The student has not tried the practice problem yet: there is no finished line of their own work on the page. Do not state the final answer or any line that contains it, and do not work the steps for them, even if they ask, say they give up or ask you to just tell them. Say you will check each line as they write, and give a hint about where to start. The one exception: if you are told a step of the worked solution is being written on the student's page, say what that step does, one step at a time."
     }
 
-    // MARK: Show me how
+    // MARK: Show me how, written on the page
 
-    /// Said to the live voice once the worked solution is on the student's screen: the answer to the delegation on the voice path, and a
-    /// line of commentary on the button path. Never sent while the solution loads, or if it could not be checked.
-    static let showMeWalkthrough = "The worked solution is on the student's screen now, and you have its steps. Walk them through it one step at a time in plain words: say the idea first, then the step, and check they follow before you go on. Do not read it all out at once. At the end, offer a similar problem for them to try."
-
-    /// The solution could not be worked out with confidence for a problem the student typed, so nothing is on the screen.
-    static let showMeNotChecked = "You could not work this problem out with enough confidence to show it, so nothing is on the student's screen. Tell them so in one short sentence, and offer to try again."
-
-    static let showMeFailed = "You could not put the worked solution on the student's screen just now. Tell them briefly and ask them to try again in a moment."
-
-    /// With no live voice, the base voice says this once, when the steps are on screen.
-    static let showMeBaseVoiceLine = "Here is how it goes. The steps are on your screen. Read along, then tap Try one like it."
-
-    /// The shown solution for the voice to know, as quiet context: one string per append, split between steps so none passes the clip
-    /// (`LiveClientEvent.maxTextCharacters`), each saying which part it is.
-    static func solution(steps: [String], finalAnswer: String, limit: Int = LiveClientEvent.maxTextCharacters) -> [String] {
-        let lines = steps.enumerated().map { "Step \($0.offset + 1): \($0.element)" } + ["Answer: \(finalAnswer)"]
-        let headerRoom = 160
-        let budget = max(200, limit - headerRoom)
-        var parts: [[String]] = [[]]
-        var used = 0
-        for line in lines {
-            let kept = String(line.prefix(budget))
-            let cost = kept.count + 1
-            if used + cost > budget, !(parts.last ?? []).isEmpty {
-                parts.append([])
-                used = 0
-            }
-            parts[parts.count - 1].append(kept)
-            used += cost
-        }
-        return parts.enumerated().map { index, part in
-            "Worked solution now on the student's screen, part \(index + 1) of \(parts.count). Quiet context for you to walk through, not to read out in one go:\n" + part.joined(separator: "\n")
-        }
+    /// What the voice is told when the tutor starts to write one line of the worked solution on the student's page: the answer to the
+    /// delegation on the voice path, a line of commentary on the button path. Only this step is named; the voice is never given a step
+    /// the student has not been shown, so what it says cannot get ahead of what is on the page.
+    static func showMeStep(number: Int, of total: Int, text: String, isAnswer: Bool, isLast: Bool) -> String {
+        let what = isAnswer ? "The answer" : "Step \(number) of \(total - 1)"
+        let close = isLast
+            ? "That was the last line. Say so, and offer a similar problem for them to try."
+            : "Then stop and let them take it in: they say next, or tap Next, when they are ready for the following step."
+        return "\(what) is being written on the student's page now, in teal ink. It says: \(text) In one or two plain sentences, say what this does and why, without reading the symbols out. Do not mention any later step. \(close)"
     }
+
+    /// With no live voice, the base voice says one short plain line for each line written: no maths is read out.
+    static func showMeBaseVoiceStep(number: Int, isLast: Bool) -> String {
+        isLast ? "That is the last line. Tap Try one like it when you are ready." : "Step \(number) is on the page. Read along, then tap Next."
+    }
+
+    /// The student said next while a line is still being written.
+    static let showMeStillWriting = "The tutor is still writing the current step on the student's page. Tell them to wait a moment, then say next."
+
+    /// The student said next and every line is already on the page.
+    static let showMeAllWritten = "Every line of the worked solution is already on the student's page. Offer a similar problem for them to try."
+
+    /// The student said next but nothing is being shown.
+    static let showMeNothingToContinue = "Nothing is being written on the student's page right now. Ask what they would like shown."
+
+    /// The solution could not be worked out with confidence for a problem the student typed, so nothing is written.
+    static let showMeNotChecked = "You could not work this problem out with enough confidence to show it, so nothing was written on the student's page. Tell them so in one short sentence, and offer to try again."
+    static let showMeNotCheckedCaption = "I couldn't work this one out with confidence. Press Show me how to try again."
+
+    static let showMeFailed = "You could not write the worked solution on the student's page just now. Tell them briefly and ask them to try again in a moment."
+
+    static let showMeFinishedCaption = "That is every step. Tap Try one like it for another."
+
+    /// Answer to the delegation when the student asked to be shown on a line the tutor circled: the tutor is about to strike the wrong
+    /// term and write the right one, and the voice is told what to say when that is on the page.
+    static func correctionStarting(hint: String) -> String {
+        let note = hint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noteText = note.isEmpty ? "" : " Its note on the circle was: \(note)."
+        return "The tutor is working out exactly which part of the circled line is wrong and will strike it and write the right term on the student's page.\(noteText) Say one short sentence that you are showing them, then wait to be told what is on the page."
+    }
+
+    /// The correction is on its way onto the page: the voice says what the slip was, in plain words.
+    static func correctionWritten(line: Int, explanation: String) -> String {
+        "The wrong part of line \(line) has just been struck out on the student's page and the right term is being written above it, in teal ink. What was wrong, in the tutor's words: \(explanation) Say that in your own plain words in one or two sentences, without reading symbols out, then ask if it makes sense."
+    }
+
+    static func correctionNotChecked(hint: String) -> String {
+        let note = hint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noteText = note.isEmpty ? "" : " The note on the circle says: \(note)."
+        return "You could not point at the exact wrong term with enough confidence, so nothing was struck out or written on the page.\(noteText) Explain the slip in plain words from the circled line instead, and ask them to try fixing it."
+    }
+
+    static func correctionNotCheckedCaption(hint: String) -> String {
+        let note = hint.trimmingCharacters(in: .whitespacesAndNewlines)
+        return note.isEmpty ? "I can't point at the exact term. Look at the circled line again." : "I can't point at the exact term. \(note)"
+    }
+
+    static let correctionNoSlip = "You looked at the circled line again and cannot find a slip in it. Tell them so in one short sentence and ask what looks wrong to them."
+    static let correctionNoSlipCaption = "I looked again and I can't find a slip in that line. What looks wrong to you?"
+    static let correctionPageChangedCaption = "You changed the page while I was looking. Press Show me how again."
 
     static let outOfDateNote = " Note: the student wrote more while the page was being read, so this may be slightly out of date."
 }

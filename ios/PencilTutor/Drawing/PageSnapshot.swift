@@ -210,10 +210,35 @@ enum PageSnapshotter {
         throw TutorError.snapshotFailed(detail: "page image stayed over \(maxBytes) bytes after shrinking")
     }
 
+    /// The picture for the correct action (docs/tutor-ink-plan.md, decision 7): aimed at one line, not at the newest ink. It holds the
+    /// flagged line and every line above it (the work it depends on), nothing below, with a numbered tag under each piece of the flagged
+    /// line's ink. The window ends just past the flagged line (`region` with that line as the newest), so a long page slides up to it
+    /// instead of showing whatever was written last.
+    static func makeAimed(drawing: PKDrawing, canvasSize: CGSize, lines: [InkLine], target: InkLine, tags: [InkTag]) throws -> PageSnapshot {
+        guard canvasSize.width > 1, canvasSize.height > 1 else {
+            throw TutorError.snapshotFailed(detail: "canvas has no size (\(Int(canvasSize.width))x\(Int(canvasSize.height)))")
+        }
+        let upTo = lines.filter { $0.box.minY <= target.box.minY }
+        let wanted = Set(upTo.flatMap(\.strokeIDs))
+        let kept = PKDrawing(strokes: drawing.strokes.enumerated().filter { wanted.contains($0.offset) }.map(\.element))
+        let inkBox = upTo.map { $0.box }.reduce(CGRect.null) { $0.union($1) }
+        let (rect, startScale) = region(canvasSize: canvasSize, inkBox: inkBox.isNull ? nil : inkBox, newestBox: target.box)
+        let wide = rect.width > canvasSize.width * 1.05
+        var scale = startScale
+        for _ in 0..<6 {
+            let snapshot = render(drawing: kept, region: rect, lines: upTo, scale: scale, labelsBesideLines: wide, tags: tags)
+            if snapshot.png.count <= maxBytes { return snapshot }
+            scale *= 0.8
+        }
+        throw TutorError.snapshotFailed(detail: "page image stayed over \(maxBytes) bytes after shrinking")
+    }
+
     /// `labelsBesideLines`: on a picture wider than one screen a number in the far-left margin would be a long way from its
-    /// line, so every number sits just left of its line instead (side calculations always did).
+    /// line, so every number sits just left of its line instead (side calculations always did). `tags` are drawn last, in blue, each a
+    /// numbered chip under its ink with a short rule beneath the ink itself; neighbours alternate between two heights so narrow
+    /// pieces do not cover each other's numbers.
     private static func render(drawing: PKDrawing, region: CGRect, lines: [InkLine], scale: CGFloat,
-                               labelsBesideLines: Bool) -> PageSnapshot {
+                               labelsBesideLines: Bool, tags: [InkTag] = []) -> PageSnapshot {
         let pixelSize = CGSize(width: max(1, (region.width * scale).rounded()),
                                height: max(1, (region.height * scale).rounded()))
         let format = UIGraphicsImageRendererFormat()
@@ -245,9 +270,48 @@ enum PageSnapshotter {
                 let y = max(0, (line.box.midY - region.minY) * scale - labelSize.height / 2)
                 label.draw(at: CGPoint(x: x, y: y), withAttributes: numberAttributes)
             }
+            drawTags(tags, region: region, scale: scale, in: context.cgContext)
         }
         return PageSnapshot(png: png, pixelWidth: Int(pixelSize.width), pixelHeight: Int(pixelSize.height),
                             scale: scale, region: region)
+    }
+}
+
+extension PageSnapshotter {
+    /// Blue tag chips, drawn into the picture in pixel space.
+    fileprivate static func drawTags(_ tags: [InkTag], region: CGRect, scale: CGFloat, in context: CGContext) {
+        guard !tags.isEmpty else { return }
+        let blue = UIColor(red: 0.05, green: 0.33, blue: 0.95, alpha: 1)
+        let diameter = max(17, 12 * scale + 9)
+        let font = UIFont.boldSystemFont(ofSize: diameter * 0.62)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+        for tag in tags {
+            let box = tag.pixelBox(region: region, scale: scale)
+            context.setStrokeColor(blue.cgColor)
+            context.setLineWidth(2)
+            context.move(to: CGPoint(x: box.minX, y: box.maxY + 3))
+            context.addLine(to: CGPoint(x: box.maxX, y: box.maxY + 3))
+            context.strokePath()
+            let lower: CGFloat = tag.id % 2 == 0 ? diameter * 0.95 : 0
+            let chip = CGRect(x: box.midX - diameter / 2, y: box.maxY + 6 + lower, width: diameter, height: diameter)
+            context.setFillColor(blue.cgColor)
+            context.fillEllipse(in: chip)
+            let label = "\(tag.id)" as NSString
+            let size = label.size(withAttributes: attributes)
+            label.draw(at: CGPoint(x: chip.midX - size.width / 2, y: chip.midY - size.height / 2), withAttributes: attributes)
+        }
+    }
+}
+
+extension InkTag {
+    /// The tag's box in the picture's pixels: `region` is the part of the page in the picture, `scale` its pixels per page point.
+    func pixelBox(region: CGRect, scale: CGFloat) -> CGRect {
+        CGRect(x: (box.minX - region.minX) * scale, y: (box.minY - region.minY) * scale, width: box.width * scale, height: box.height * scale)
+    }
+
+    func wire(region: CGRect, scale: CGFloat) -> TeachTagWire {
+        let pixels = pixelBox(region: region, scale: scale)
+        return TeachTagWire(id: id, x: Double(pixels.minX), y: Double(pixels.minY), w: Double(pixels.width), h: Double(pixels.height))
     }
 }
 

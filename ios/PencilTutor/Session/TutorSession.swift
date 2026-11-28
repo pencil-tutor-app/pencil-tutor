@@ -87,8 +87,12 @@ final class TutorSession: ObservableObject {
 
     let problem: Problem
     let sessionID: String
-    /// Show me how for this page: the solution panel's state, the request, and "Try one like it". The voice is told by this session.
+    /// Show me how for this page: the request for the worked solution, where the tutor is in writing it, and "Try one like it". The voice
+    /// is told by this session.
     let showMe: ShowMeSession
+    /// What the tutor has written on this page in its own ink: Show me how's steps and corrections. A second drawing above the student's
+    /// canvas (`TutorInkLayer`), never part of it, so no snapshot of the page ever holds it.
+    let tutorInk: TutorInkPage
 
     @Published private(set) var voice: VoiceMode = .notStarted
     @Published private(set) var marks: [Mark] = []
@@ -120,6 +124,7 @@ final class TutorSession: ObservableObject {
     /// True while the drawing is being moved by a re-anchor, so the change callback does not count it as writing.
     private var reanchoring = false
     private let env: AppEnvironment
+    private let courseSlug: String?
     private let grouper = LineGrouper()
     private let recorder = AudioRecorder()
     private let now: () -> Date
@@ -167,6 +172,25 @@ final class TutorSession: ObservableObject {
     private var hintInVoice: (markID: UUID, route: String)?
     private var checkTask: Task<Void, Never>?
     private var statusToken = 0
+    /// Writing the solution (fetch, then each step) and asking for a correction. Cancelled when the screen closes.
+    private var showMeTask: Task<Void, Never>?
+    private var correctionTask: Task<Void, Never>?
+    private var correctInFlight = false
+    /// A correction being asked for: the pieces of the flagged line's ink in page points. A page re-anchor moves them with the page, and an
+    /// answer for a page that has changed since is refused (docs/tutor-ink-plan.md, decisions 6 and 7).
+    private var pendingCorrection: PendingCorrection?
+
+    private struct PendingCorrection {
+        let markID: UUID
+        let revision: Int
+        var tags: [InkTag]
+        var lineBox: CGRect
+
+        func moved(by shift: CGSize) -> PendingCorrection {
+            PendingCorrection(markID: markID, revision: revision, tags: tags.map { $0.moved(by: shift) },
+                              lineBox: lineBox.offsetBy(dx: shift.width, dy: shift.height))
+        }
+    }
 
     private var live: LiveVoice?
     private var begun = false
@@ -179,14 +203,19 @@ final class TutorSession: ObservableObject {
     /// time: a new connection waits for this to finish.
     private static var previousTeardown: Task<Void, Never>?
 
-    init(problem: Problem, env: AppEnvironment, lesson: LessonSession? = nil, courseSlug: String? = nil, now: @escaping () -> Date = { Date() }) {
+    init(problem: Problem, env: AppEnvironment, lesson: LessonSession? = nil, courseSlug: String? = nil, now: @escaping () -> Date = { Date() },
+         inkSpeed: Double = LaunchOptions.tutorInkSpeed) {
         let sessionID = UUID().uuidString
         self.problem = problem
         self.sessionID = sessionID
         self.env = env
         self.lesson = lesson
+        self.courseSlug = courseSlug
         self.now = now
         self.showMe = ShowMeSession(problem: problem, courseSlug: courseSlug, sessionID: sessionID, env: env, now: now)
+        self.tutorInk = TutorInkPage(timeScale: inkSpeed)
+        // A line of the tutor's ink counts toward the page's size from the moment it starts, and is scrolled into view if it is off screen.
+        tutorInk.onLineStarted = { [weak self] line in self?.tutorLineStarted(line) }
         env.log.record("problem_opened", ["problem_id": problem.id, "kind": problem.kindLabel])
         // The first value arrives at once; later ones when the hours run out, come back, or the code is turned off.
         blockObserver = env.account.$block.removeDuplicates().sink { [weak self] block in
@@ -215,10 +244,10 @@ final class TutorSession: ObservableObject {
             env.log.record("page_resize_deferred", ["reason": reason, "why": "canvas not laid out yet", "problem_id": problem.id])
             return
         }
-        var ink = Self.inkBounds(of: canvas.drawing)
+        var ink = pageInkBounds(of: canvas.drawing)
         if let shift = PageGeometry.reanchorShift(viewport: visible, ink: ink) {
             reanchorPage(by: shift, reason: reason)
-            ink = Self.inkBounds(of: canvas.drawing)
+            ink = pageInkBounds(of: canvas.drawing)
         }
         let zoom = canvas.zoomScale
         let target = PageGeometry.contentSize(viewport: visible, ink: ink)
@@ -309,10 +338,14 @@ final class TutorSession: ObservableObject {
         canvas.undoManager?.removeAllActions()
         reanchoring = false
         marks = marks.map { $0.moved(by: shift) }
+        // Everything the tutor wrote or is about to write moves with the page: its ink (the line being written included) and the pieces of
+        // ink a correction is waiting to strike. Nothing tutor-side is ever drawn at the old coordinates.
+        tutorInk.translate(by: shift)
+        pendingCorrection = pendingCorrection?.moved(by: shift)
         let offset = canvas.contentOffset
         // The page is about to be resized by the caller; set the offset after, from the same numbers, so UIKit cannot clamp it.
         let target = CGPoint(x: offset.x + shift.width * zoom, y: offset.y + shift.height * zoom)
-        let grown = PageGeometry.contentSize(viewport: canvas.bounds.size, ink: Self.inkBounds(of: canvas.drawing))
+        let grown = PageGeometry.contentSize(viewport: canvas.bounds.size, ink: pageInkBounds(of: canvas.drawing))
         pageSize = grown
         canvas.contentSize = CGSize(width: grown.width * zoom, height: grown.height * zoom)
         canvas.setContentOffset(target, animated: false)
@@ -321,6 +354,16 @@ final class TutorSession: ObservableObject {
             "new_size": "\(Int(grown.width))x\(Int(grown.height))", "zoom": String(format: "%.2f", zoom),
             "note": "undo history cleared", "problem_id": problem.id
         ])
+    }
+
+    /// The box around the student's ink and the tutor's, in page points; nil for an empty page. The page has to be big enough for both.
+    private func pageInkBounds(of drawing: PKDrawing) -> CGRect? {
+        switch (Self.inkBounds(of: drawing), tutorInk.bounds) {
+        case (let student?, let tutor?): return student.union(tutor)
+        case (let student?, nil): return student
+        case (nil, let tutor?): return tutor
+        case (nil, nil): return nil
+        }
     }
 
     /// "x1200-2224,y1500-2100": the part of the page in a picture, for the log.
@@ -470,6 +513,7 @@ final class TutorSession: ObservableObject {
         }
         canvas?.drawing = PKDrawing()
         marks = []
+        clearTutorInk(why: "page_erased")
         if problem.isPractice {
             attempts.reset()
             noteAttempted(false, source: "page_erased")
@@ -547,6 +591,9 @@ final class TutorSession: ObservableObject {
         blockObserver = nil
         delegationTasks.values.forEach { $0.cancel() }
         delegationTasks = [:]
+        showMeTask?.cancel()
+        correctionTask?.cancel()
+        tutorInk.clear()
         showMe.stop()
         env.speech.stop()
         if isRecording {
@@ -864,7 +911,8 @@ final class TutorSession: ObservableObject {
                     sessionId: sessionID, problemId: problem.id, drawingRevision: revisionSent,
                     imagePngBase64: snapshot.png.base64EncodedString(), question: delegation.question, recent: delegation.recent,
                     problemText: problem.problemTextForServer, problemRef: problem.problemRef,
-                    attempted: practiceFields(for: canvas.drawing).attempted, showMeOk: true
+                    attempted: practiceFields(for: canvas.drawing).attempted, showMeOk: true,
+                    tutorWrote: tutorInk.isEmpty ? nil : tutorInk.tutorWrote()
                 )
                 env.log.record("live_consult_started", [
                     "delegation_id": delegation.id, "attempt": attempt, "revision": revisionSent, "lines": lines.count,
@@ -883,6 +931,10 @@ final class TutorSession: ObservableObject {
                 }
                 if response.showMe == true {
                     await showMeFromVoice(delegation, from: session, consultMs: latency, response: response)
+                    return
+                }
+                if response.showMeNext == true {
+                    await showMeNextFromVoice(delegation, from: session, consultMs: latency, response: response)
                     return
                 }
                 let pageChanged = drawingRevision != revisionSent
@@ -926,27 +978,120 @@ final class TutorSession: ObservableObject {
         }
     }
 
-    // MARK: - Show me how
+    // MARK: - Show me how, written on the page
 
-    /// The "Show me how" button. The panel opens at once (loading); the voice is told once the steps are on screen, never before.
+    /// The "Show me how" button. A circle on the page means the student wants that line put right: the tutor strikes the wrong term and
+    /// writes the right one above it (`correct`). Otherwise it fetches the worked solution and writes the first step on
+    /// the page; each further step comes on Next. Pressed again while a solution is being written, it is Next.
     func showMeHow() {
         lesson?.closePanel()
-        Task { [weak self] in
+        if showMe.hasSolution {
+            showMeNext(source: "button")
+            return
+        }
+        if let mark = marks.last {
+            correct(mark, source: "button")
+            return
+        }
+        beginSolution(source: .button)
+    }
+
+    private func beginSolution(source: ShowMeSession.Source) {
+        showMeTask?.cancel()
+        showMeTask = Task { [weak self] in
             guard let self else { return }
-            let outcome = await self.showMe.open(source: .button)
-            guard !self.stopped, case .shown(let solution) = outcome else { return }
-            self.giveSolutionToVoice(solution)
+            let outcome = await self.showMe.open(source: source)
+            // Cleared (or left) while the solution was being fetched: nothing is written.
+            guard !self.stopped, !Task.isCancelled else { return }
+            switch outcome {
+            case .ready:
+                await self.writeNextItem(source: source.rawValue, delegation: nil)
+            case .notChecked:
+                self.setStatus(LiveContext.showMeNotCheckedCaption, seconds: 12)
+                self.speakShowMe(live: LiveContext.showMeNotChecked, base: LiveContext.showMeNotCheckedCaption, purpose: "show_me")
+            case .failed(let message):
+                self.setStatus(message, seconds: 12)
+                self.speakShowMe(live: LiveContext.showMeFailed, base: message, purpose: "show_me")
+            case .stopped:
+                break
+            }
         }
     }
 
-    /// The page reader answered `show_me`: the student asked to be shown. The panel opens, and only once the steps are on screen is the
-    /// delegation answered, once. While the solution loads the voice says nothing; a solution that could not be checked, or a failure,
-    /// is answered as that and never as "on screen".
+    /// The next line of the solution, from the Next button, the voice ("next", "go on") or a QA press. One line at a time: while one is
+    /// being written, or when every line is down, it does nothing and says why in the log.
+    func showMeNext(source: String) {
+        guard !stopped else { return }
+        guard showMe.canWriteNext else {
+            env.log.record("show_me_next_ignored", ["why": showMe.isFinished ? "all_lines_written" : "no_solution_in_progress", "source": source])
+            if showMe.isFinished { setStatus(LiveContext.showMeFinishedCaption, seconds: 8) }
+            return
+        }
+        guard !tutorInk.isWriting else {
+            env.log.record("show_me_next_ignored", ["why": "still_writing", "source": source])
+            return
+        }
+        showMeTask = Task { [weak self] in await self?.writeNextItem(source: source, delegation: nil) }
+    }
+
+    /// Writes the next line on the page and gives the voice that one step, and no other: it is told about a step when the step starts, so
+    /// what it says can never get ahead of what the student has been shown. With a delegation (the student said next to the voice),
+    /// the voice's answer to the delegation is that step; otherwise it is a line of commentary.
+    private func writeNextItem(source: String, delegation: (session: LiveVoice, id: String)?) async {
+        guard !stopped, showMe.canWriteNext, !tutorInk.isWriting, let item = showMe.item(at: showMe.written) else { return }
+        guard let table = TutorGlyphTable.bundled else {
+            env.log.record("tutor_ink_failed", ["reason": "glyph_table_missing", "detail": TutorGlyphTable.loadFailure ?? "?", "purpose": "show_me"])
+            setStatus("I can't write on the page just now.")
+            return
+        }
+        let index = showMe.written
+        let total = showMe.total
+        let cap = Self.tutorCap
+        let origin = nextTutorOrigin(cap: cap)
+        let plan = TutorInkScribe.plan(
+            text: item.text, cap: Double(cap), maxWidth: Double(tutorLineWidth(from: origin.x)), origin: origin,
+            prefix: item.kind == .answer ? "Answer:" : "\(index + 1).", table: table
+        )
+        noteTutorInkStarted(purpose: "show_me", plan: plan, extra: ["step": index + 1, "of": total, "source": source])
+        let isLast = index + 1 == total
+        if let delegation, delegation.session.isStillWaiting(on: delegation.id) {
+            delegation.session.answerDelegation(id: delegation.id, text: LiveContext.showMeStep(number: index + 1, of: total, text: item.text, isAnswer: item.kind == .answer, isLast: isLast))
+            env.log.record("show_me_voice", ["via": "delegation", "step": index + 1, "problem_id": problem.id])
+        } else {
+            speakShowMe(live: LiveContext.showMeStep(number: index + 1, of: total, text: item.text, isAnswer: item.kind == .answer, isLast: isLast),
+                        base: LiveContext.showMeBaseVoiceStep(number: index + 1, isLast: isLast), purpose: "show_me_step")
+        }
+        let outcome = await tutorInk.write(kind: item.kind == .answer ? .answer : .step, text: item.text, plan: plan)
+        guard !stopped else { return }
+        switch outcome {
+        case .finished(let milliseconds):
+            showMe.noteWritten()
+            noteTutorInkFinished(purpose: "show_me", plan: plan, milliseconds: milliseconds, extra: ["step": index + 1, "of": total])
+        case .interrupted:
+            env.log.record("tutor_ink_interrupted", ["purpose": "show_me", "step": index + 1, "problem_id": problem.id])
+        }
+    }
+
+    /// The page reader answered `show_me`: the student asked to be shown. The worked solution is fetched, its first step is written on
+    /// the page, and the delegation is answered once, with that step, after it has started to be written. While the solution loads the
+    /// voice says nothing; a solution that could not be checked, or a failure, is answered as that and never as written.
     private func showMeFromVoice(_ delegation: LiveVoice.Delegation, from session: LiveVoice, consultMs: Int, response: ConsultResponse) async {
         env.log.record("show_me_voice_routed", [
             "delegation_id": delegation.id, "consult_ms": consultMs, "model": response.model ?? "?", "request_id": response.requestId ?? "?"
         ])
         lesson?.closePanel()
+        if showMe.hasSolution {
+            // Already being written: "show me" now means the next step.
+            await showMeNextFromVoice(delegation, from: session, consultMs: consultMs, response: response)
+            return
+        }
+        if let mark = marks.last {
+            // A circle is on the page: the student wants that line put right. The delegation is answered in words once the pen is down.
+            session.answerDelegation(id: delegation.id, text: LiveContext.correctionStarting(hint: mark.hint))
+            env.log.record("show_me_voice_answered", ["delegation_id": delegation.id, "outcome": "correcting"])
+            correct(mark, source: "voice")
+            return
+        }
         let outcome = await showMe.open(source: .voice)
         guard live === session, !stopped, session.isStillWaiting(on: delegation.id) else {
             env.log.record("live_delegation_dropped", ["delegation_id": delegation.id, "reason": "ended_while_showing"])
@@ -954,14 +1099,15 @@ final class TutorSession: ObservableObject {
         }
         let label: String
         switch outcome {
-        case .shown(let solution):
-            pushSolution(solution, to: session)
-            session.answerDelegation(id: delegation.id, text: LiveContext.showMeWalkthrough)
-            label = "shown"
+        case .ready:
+            await writeNextItem(source: "voice", delegation: (session, delegation.id))
+            label = "writing"
         case .notChecked:
+            setStatus(LiveContext.showMeNotCheckedCaption, seconds: 12)
             session.answerDelegation(id: delegation.id, text: LiveContext.showMeNotChecked)
             label = "not_checked"
-        case .failed:
+        case .failed(let message):
+            setStatus(message, seconds: 12)
             session.answerDelegation(id: delegation.id, text: LiveContext.showMeFailed)
             label = "failed"
         case .stopped:
@@ -970,26 +1116,274 @@ final class TutorSession: ObservableObject {
         env.log.record("show_me_voice_answered", ["delegation_id": delegation.id, "outcome": label])
     }
 
-    /// Button path: the steps go to the live voice as quiet context and one line tells it to walk through them; with no live voice the
-    /// base voice says one short line.
-    private func giveSolutionToVoice(_ solution: TeachSolution) {
-        if let live, live.state == .connected {
-            pushSolution(solution, to: live)
-            live.say(LiveContext.showMeWalkthrough, purpose: "show_me_walkthrough")
-            env.log.record("show_me_voice", ["via": "live", "problem_id": problem.id])
+    /// The page reader answered `show_me_next`: the student said next (or go on) while the tutor is writing a solution.
+    private func showMeNextFromVoice(_ delegation: LiveVoice.Delegation, from session: LiveVoice, consultMs: Int, response: ConsultResponse) async {
+        env.log.record("show_me_next_routed", [
+            "delegation_id": delegation.id, "consult_ms": consultMs, "model": response.model ?? "?", "request_id": response.requestId ?? "?"
+        ])
+        guard live === session, !stopped, session.isStillWaiting(on: delegation.id) else {
+            env.log.record("live_delegation_dropped", ["delegation_id": delegation.id, "reason": "ended_while_routing_next"])
+            return
+        }
+        let label: String
+        if showMe.canWriteNext, !tutorInk.isWriting {
+            await writeNextItem(source: "voice", delegation: (session, delegation.id))
+            label = "writing"
+        } else if tutorInk.isWriting {
+            session.answerDelegation(id: delegation.id, text: LiveContext.showMeStillWriting)
+            label = "still_writing"
         } else {
-            env.speech.speak(LiveContext.showMeBaseVoiceLine, purpose: "show_me")
-            env.log.record("show_me_voice", ["via": "speech_output", "problem_id": problem.id])
+            session.answerDelegation(id: delegation.id, text: showMe.isFinished ? LiveContext.showMeAllWritten : LiveContext.showMeNothingToContinue)
+            label = showMe.isFinished ? "all_written" : "nothing_in_progress"
+        }
+        env.log.record("show_me_voice_answered", ["delegation_id": delegation.id, "outcome": label])
+    }
+
+    /// One short line for the voice about Show me how, through whichever voice is on: the live voice gets an instruction to say it in its
+    /// own words, the base voice reads the plain line.
+    private func speakShowMe(live instruction: String, base line: String, purpose: String) {
+        if let live, live.state == .connected {
+            live.say(instruction, purpose: purpose)
+            env.log.record("show_me_voice", ["via": "live", "purpose": purpose, "problem_id": problem.id])
+        } else {
+            env.speech.speak(line, purpose: purpose)
+            env.log.record("show_me_voice", ["via": "speech_output", "purpose": purpose, "problem_id": problem.id])
         }
     }
 
-    /// The shown solution as quiet context, split between steps so every append stays under the clip.
-    private func pushSolution(_ solution: TeachSolution, to session: LiveVoice) {
-        let parts = LiveContext.solution(steps: solution.steps, finalAnswer: solution.finalAnswer)
-        for (index, part) in parts.enumerated() {
-            session.pushContext(part, label: "show_me_steps_\(index + 1)_of_\(parts.count)")
+    // MARK: - Where the tutor writes
+
+    /// Cap height of the tutor's writing, a little under a student's own.
+    private static let tutorCap: CGFloat = 24
+
+    /// Where the next step goes: from the top of a blank page; otherwise under the student's last line, left-aligned with it; under
+    /// the tutor's own last line when it has written before. The point is the left end of the first baseline, in page points.
+    private func nextTutorOrigin(cap: CGFloat) -> CGPoint {
+        // The first line goes below the floating card and the action pill (about 130 pt from the page's origin, as the synthetic hands in
+        // tools/handwriting start theirs), so the pill never covers it.
+        let blankPage = CGPoint(x: PageGeometry.homeReserve + 80, y: PageGeometry.homeReserve + 130)
+        guard let canvas else { return blankPage }
+        let student = grouper.group(Self.inkStrokes(from: canvas.drawing)).filter { !$0.isSideCalculation }
+        let solutionLeft = tutorInk.lines.first { $0.kind != .correction }?.plan.box.minX
+        let left = solutionLeft ?? student.map { $0.box.minX }.min() ?? (PageGeometry.homeReserve + 80)
+        let bottom = [tutorInk.bounds?.maxY, student.map { $0.box.maxY }.max()].compactMap { $0 }.max()
+        return CGPoint(x: left, y: bottom.map { $0 + cap * 1.7 } ?? blankPage.y)
+    }
+
+    /// How wide a line of the tutor's writing may be from `left`: to the right edge of what is on screen, so a step wraps instead of
+    /// running off the page.
+    private func tutorLineWidth(from left: CGFloat) -> CGFloat {
+        guard let canvas, canvas.bounds.width > 1 else { return 900 }
+        let visible = PageGeometry.visibleRect(offset: canvas.contentOffset, viewport: canvas.bounds.size, zoom: canvas.zoomScale)
+        return max(360, visible.maxX - 48 - left)
+    }
+
+    /// A line of the tutor's ink has started: the page grows to hold it and scrolls to it if it is off screen.
+    private func tutorLineStarted(_ line: TutorInkPage.Line) {
+        syncPageSize(reason: "tutor_ink")
+        guard let canvas else { return }
+        let zoom = canvas.zoomScale
+        guard let target = PageGeometry.offsetToReveal(box: line.plan.box, offset: canvas.contentOffset, zoom: zoom, viewport: canvas.bounds.size,
+                                                       contentSize: canvas.contentSize, topClearance: topClearance) else { return }
+        env.log.record("scrolled_to_tutor_ink", [
+            "line": line.id, "from": "\(Int(canvas.contentOffset.x)),\(Int(canvas.contentOffset.y))", "to": "\(Int(target.x)),\(Int(target.y))",
+            "zoom": String(format: "%.2f", zoom), "problem_id": problem.id
+        ])
+        canvas.setContentOffset(target, animated: true)
+    }
+
+    private func noteTutorInkStarted(purpose: String, plan: TutorInkPlan, extra: [String: Any] = [:]) {
+        var fields: [String: Any] = [
+            "purpose": purpose, "steps": 1, "strokes": plan.strokes.count, "rows": plan.rows, "fallbacks": plan.fallbacks.count,
+            "planned_ms": Int(plan.duration * 1000), "problem_id": problem.id
+        ]
+        fields.merge(extra) { current, _ in current }
+        env.log.record("tutor_ink_started", fields)
+        if !plan.fallbacks.isEmpty {
+            // What could not be drawn as a glyph, by label and count. Never the text.
+            let counts = Dictionary(grouping: plan.fallbacks, by: { $0 }).mapValues(\.count)
+            for (label, count) in counts.sorted(by: { $0.key < $1.key }) {
+                env.log.record("tutor_ink_fallback", ["construct": label, "count": count, "purpose": purpose, "problem_id": problem.id])
+            }
         }
-        env.log.record("show_me_steps_pushed", ["parts": parts.count, "steps": solution.steps.count, "chars": parts.reduce(0) { $0 + $1.count }])
+    }
+
+    private func noteTutorInkFinished(purpose: String, plan: TutorInkPlan, milliseconds: Int, extra: [String: Any] = [:]) {
+        var fields: [String: Any] = [
+            "purpose": purpose, "steps": 1, "strokes": plan.strokes.count, "ms": milliseconds, "fallbacks": plan.fallbacks.count,
+            "line_count": tutorInk.lines.count, "problem_id": problem.id
+        ]
+        fields.merge(extra) { current, _ in current }
+        env.log.record("tutor_ink_finished", fields)
+    }
+
+    /// "Clear tutor ink": everything the tutor wrote comes off the page, the pen stops, and Show me how starts again from the first step.
+    func clearTutorInk(why: String = "button") {
+        showMeTask?.cancel()
+        let was = tutorInk.clear()
+        showMe.reset()
+        guard was.lines > 0 else { return }
+        env.log.record("tutor_ink_cleared", ["lines": was.lines, "strokes": was.strokes, "why": why, "problem_id": problem.id])
+        syncPageSize(reason: "tutor_ink_cleared")
+    }
+
+    /// Button path: Try one like it, after the last line.
+    func tryOneLikeIt() {
+        showMe.tryOneLikeIt()
+    }
+
+    // MARK: - Correcting a flagged line
+
+    /// The student asked to be shown on a line the tutor circled. The page picture, aimed at that line and the work above it, goes to the
+    /// server with a number under each piece of the line's ink. The server says which numbers are wrong and what to write instead, and only
+    /// an edit its second look accepted comes back. The tutor then strikes those pieces and writes the right term just above them, in its
+    /// own ink, and says in words what the slip was. If the page changed while it was asked, nothing is drawn.
+    private func correct(_ mark: Mark, source: String) {
+        guard !stopped else { return }
+        guard !correctInFlight else {
+            env.log.record("correct_ignored", ["why": "a correction is already being asked for", "source": source])
+            return
+        }
+        correctionTask = Task { [weak self] in await self?.runCorrection(mark: mark, source: source) }
+    }
+
+    private func runCorrection(mark: Mark, source: String) async {
+        guard let canvas else { return }
+        if let block = env.account.block {
+            setStatus(block.message)
+            env.log.record("correct_blocked", ["why": block.logLabel, "source": source])
+            return
+        }
+        guard let course = courseSlug ?? problem.ownCourseSlug else {
+            env.log.record("correct_failed", ["detail": "no_course_for_problem", "source": source, "problem_id": problem.id])
+            explainSlipInWords(mark, why: "no_course")
+            return
+        }
+        let revision = drawingRevision
+        let strokes = Self.inkStrokes(from: canvas.drawing)
+        let lines = grouper.group(strokes)
+        func overlap(_ line: InkLine) -> CGFloat {
+            let shared = line.box.intersection(mark.box)
+            return shared.isNull ? 0 : shared.width * shared.height
+        }
+        guard let line = lines.max(by: { overlap($0) < overlap($1) }), overlap(line) > 0 else {
+            env.log.record("correct_failed", ["detail": "no_ink_under_the_circle", "source": source, "problem_id": problem.id])
+            explainSlipInWords(mark, why: "no_ink")
+            return
+        }
+        let tags = InkTagger.tags(for: line, strokes: strokes)
+        guard !tags.isEmpty else {
+            env.log.record("correct_failed", ["detail": "no_tags", "source": source, "problem_id": problem.id])
+            explainSlipInWords(mark, why: "no_tags")
+            return
+        }
+        correctInFlight = true
+        defer {
+            correctInFlight = false
+            pendingCorrection = nil
+        }
+        let began = now()
+        do {
+            let snapshot = try PageSnapshotter.makeAimed(drawing: canvas.drawing, canvasSize: canvas.bounds.size, lines: lines, target: line, tags: tags)
+            env.log.savePageImage(snapshot.png, kind: "correct", lookID: "c-r\(revision)")  // Debug builds only
+            pendingCorrection = PendingCorrection(markID: mark.id, revision: revision, tags: tags, lineBox: line.box)
+            let request = TeachCorrectRequest(
+                sessionId: sessionID, course: course, problemId: problem.id, problemText: problem.problemTextForServer, problemRef: problem.problemRef,
+                drawingRevision: revision, imagePngBase64: snapshot.png.base64EncodedString(), flaggedLine: line.index,
+                tags: tags.map { $0.wire(region: snapshot.region, scale: snapshot.scale) }
+            )
+            env.log.record("correct_requested", [
+                "source": source, "line": line.index, "tags": tags.count, "revision": revision, "lines": lines.count,
+                "image_bytes": snapshot.png.count, "image_px": "\(snapshot.pixelWidth)x\(snapshot.pixelHeight)",
+                "region": Self.regionLabel(snapshot.region), "problem_id": problem.id
+            ])
+            let response = try await env.client.teachCorrect(request)
+            guard !stopped, !Task.isCancelled else { return }
+            let latency = Int(now().timeIntervalSince(began) * 1000)
+            var fields: [String: Any] = [
+                "source": source, "latency_ms": latency, "model": response.model ?? "?", "request_id": response.requestId ?? "?",
+                "revision_sent": revision, "revision_now": drawingRevision, "problem_id": problem.id
+            ]
+            guard drawingRevision == revision, let pending = pendingCorrection, pending.revision == revision else {
+                fields["outcome"] = "discarded_page_changed"
+                env.log.record("correct_answered", fields)
+                setStatus(LiveContext.correctionPageChangedCaption, seconds: 10)
+                return
+            }
+            guard let fix = response.correction else {
+                let reason = response.reason ?? "no_correction"
+                fields["outcome"] = reason
+                env.log.record("correct_answered", fields)
+                if reason == "no_slip_found" { explainNoSlip() } else { explainSlipInWords(mark, why: reason) }
+                return
+            }
+            let struck = pending.tags.filter { fix.tags.contains($0.id) }
+            let replacement = fix.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !struck.isEmpty, Set(fix.tags).count == struck.count, !replacement.isEmpty else {
+                fields["outcome"] = "refused_bad_answer"
+                fields["tags_returned"] = fix.tags.count
+                env.log.record("correct_answered", fields)
+                explainSlipInWords(mark, why: "bad_answer")
+                return
+            }
+            fields["outcome"] = "applied"
+            fields["tags_struck"] = struck.count
+            fields["replacement_chars"] = replacement.count
+            if Self.logsWords { fields["replacement"] = replacement; fields["explanation"] = fix.explanation }
+            env.log.record("correct_answered", fields)
+            await writeCorrection(struck: struck, lineBox: pending.lineBox, lineIndex: line.index, replacement: replacement, explanation: fix.explanation)
+        } catch {
+            guard !stopped, !Task.isCancelled else { return }
+            noteIfPracticeExpired(error)
+            let (student, detail) = TutorError.describe(error)
+            env.log.record("correct_failed", ["detail": detail, "source": source, "latency_ms": Int(now().timeIntervalSince(began) * 1000), "problem_id": problem.id])
+            setStatus(student)
+        }
+    }
+
+    /// Strikes the wrong pieces and writes the right term just above them, then says what the slip was.
+    private func writeCorrection(struck: [InkTag], lineBox: CGRect, lineIndex: Int, replacement: String, explanation: String) async {
+        guard let table = TutorGlyphTable.bundled else {
+            env.log.record("tutor_ink_failed", ["reason": "glyph_table_missing", "detail": TutorGlyphTable.loadFailure ?? "?", "purpose": "correction"])
+            explainSlipInWords(marks.last, why: "no_glyphs")
+            return
+        }
+        let union = struck.map(\.box).reduce(CGRect.null) { $0.union($1) }
+        // The room above the struck ink is what the line above leaves (read from the page as it is now: a re-anchor may have moved it): the
+        // right term is written as large as that allows, at least 16 pt.
+        let linesNow = canvas.map { grouper.group(Self.inkStrokes(from: $0.drawing)) } ?? []
+        let previousBottom = linesNow.filter { $0.box.maxY <= lineBox.minY + 1 }.map { $0.box.maxY }.max()
+        let free = previousBottom.map { union.minY - $0 } ?? 60
+        let cap = min(Self.tutorCap, max(16, free * 0.85))
+        let origin = CGPoint(x: union.minX, y: union.minY - 4)
+        let strike = TutorInkScribe.strike(through: struck.map(\.box))
+        let writing = TutorInkScribe.plan(text: replacement, cap: Double(cap), maxWidth: Double(tutorLineWidth(from: origin.x)), origin: origin, table: table)
+        let plan = TutorInkScribe.sequence(strike, then: writing)
+        noteTutorInkStarted(purpose: "correction", plan: plan, extra: ["tags_struck": struck.count, "line": lineIndex])
+        speakShowMe(live: LiveContext.correctionWritten(line: lineIndex, explanation: explanation), base: explanation, purpose: "correction")
+        let outcome = await tutorInk.write(kind: .correction, text: replacement, plan: plan)
+        guard !stopped else { return }
+        switch outcome {
+        case .finished(let milliseconds):
+            noteTutorInkFinished(purpose: "correction", plan: plan, milliseconds: milliseconds, extra: ["tags_struck": struck.count])
+        case .interrupted:
+            env.log.record("tutor_ink_interrupted", ["purpose": "correction", "problem_id": problem.id])
+        }
+    }
+
+    /// The tutor could not point at the exact term (or was not asked to): the circle stays and the voice explains the slip in words, with
+    /// the circle's own hint, as it always did.
+    private func explainSlipInWords(_ mark: Mark?, why: String) {
+        env.log.record("correct_fallback", ["why": why, "problem_id": problem.id])
+        let hint = mark?.hint ?? ""
+        setStatus(LiveContext.correctionNotCheckedCaption(hint: hint), seconds: 12)
+        speakShowMe(live: LiveContext.correctionNotChecked(hint: hint), base: LiveContext.correctionNotCheckedCaption(hint: hint), purpose: "correction")
+    }
+
+    /// The tutor looked again and cannot find a slip in the circled line.
+    private func explainNoSlip() {
+        setStatus(LiveContext.correctionNoSlipCaption, seconds: 12)
+        speakShowMe(live: LiveContext.correctionNoSlip, base: LiveContext.correctionNoSlipCaption, purpose: "correction")
     }
 
     private static func plainReason(_ error: Error) -> String {
@@ -1445,7 +1839,8 @@ final class TutorSession: ObservableObject {
                 problemText: problem.problemTextForServer,
                 problemRef: practice.problemRef,
                 attempted: practice.attempted,
-                recent: practice.recent
+                recent: practice.recent,
+                tutorWrote: tutorInk.isEmpty ? nil : tutorInk.tutorWrote()
             )
             var askFields: [String: Any] = ["audio_bytes": audio.count, "audio_seconds": recording.duration,
                                             "image_bytes": snapshot.png.count, "lines": lines.count,
