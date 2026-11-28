@@ -1,26 +1,31 @@
 import Foundation
 
-/// "Show me how" for one problem page: asks the server for the worked solution of the problem on the page, keeps the state the side
-/// panel draws, and makes "Try one like it" (the existing practice action) when the student wants another problem.
+/// "Show me how" for one problem page: asks the server for the worked solution of the problem on the page and keeps where the tutor is in
+/// writing it. The tutor writes it on the page in its own ink, one step at a time (`TutorSession` does the writing, `TutorInkPage` holds the
+/// ink): the steps, then the answer, each when the student says next. This class makes "Try one like it" (the existing practice action)
+/// when the student wants another problem.
 ///
-/// What it promises (docs/show-me-plan.md, Revision 3):
-///  - The steps are shown only when the server returned them: a stored solution (bank, practice) or one it checked (own problem).
-///    A solution the check did not accept is `notChecked`: the panel says so and offers Try again. There is no unchecked fallback.
-///  - A solution already fetched for this page is shown again without asking again.
+/// What it promises (docs/show-me-plan.md and docs/tutor-ink-plan.md, Revision 3):
+///  - The steps are written only when the server returned them: a stored solution (bank, practice) or one it checked (own problem).
+///    A solution the check did not accept is `notChecked`: nothing is written. There is no unchecked fallback.
+///  - A solution already fetched for this page is used again without asking again.
 ///  - It never speaks and never touches the live voice: it reports the outcome, and `TutorSession` decides what the voice does.
 ///  - Logs hold labels, counts and ids. Never the statement, the steps or the answer.
 @MainActor
 final class ShowMeSession: ObservableObject {
     enum Phase: Equatable {
-        case closed
+        /// Nothing in progress: no solution is being written (before the first press, after Clear tutor ink).
+        case idle
+        /// Asking the server for the solution.
         case loading
-        case shown(TeachSolution)
+        /// The solution is being written; `written` of `total` lines are on the page.
+        case writing
         /// The server could not check what it wrote for a typed problem.
         case notChecked
         case failed(String)
     }
 
-    /// "Try one like it" under the solution.
+    /// "Try one like it" at the end.
     enum Next: Equatable {
         case idle
         case preparing
@@ -35,17 +40,25 @@ final class ShowMeSession: ObservableObject {
     }
 
     enum Outcome: Equatable {
-        case shown(TeachSolution)
+        case ready(TeachSolution)
         case notChecked
         case failed(String)
         /// The screen was left while the request was in flight.
         case stopped
     }
 
+    /// One line the tutor writes: a step, or the answer last.
+    struct Item: Equatable {
+        let kind: TutorInkPage.Kind
+        let text: String
+    }
+
     static let likeItConcept = "problems like this one"
 
-    @Published private(set) var phase: Phase = .closed
+    @Published private(set) var phase: Phase = .idle
     @Published private(set) var next: Next = .idle
+    /// How many lines of the solution (steps, then the answer) are on the page.
+    @Published private(set) var written = 0
 
     /// The page becomes this practice problem. Set by the screen; called once, when the new problem is ready.
     var onPractice: ((Problem) -> Void)?
@@ -68,16 +81,36 @@ final class ShowMeSession: ObservableObject {
         self.now = now
     }
 
-    var isOpen: Bool { phase != .closed }
+    /// Steps plus the answer.
+    var total: Int { solution.map { $0.steps.count + 1 } ?? 0 }
+    /// A solution is being written and lines are still to come.
+    var canWriteNext: Bool { phase == .writing && written < total }
+    /// Every line is on the page: the voice may offer a problem like this one.
+    var isFinished: Bool { phase == .writing && total > 0 && written >= total }
+    /// A solution is being written or was: the pill offers Next, then Try one like it.
+    var hasSolution: Bool { solution != nil && phase == .writing }
 
-    /// Opens the panel and returns once the steps are on it (or why they are not). A second call while one is loading waits for the
-    /// same answer; a solution already fetched is shown again at once.
+    /// The line to write at `index` (0-based): the steps, then the answer.
+    func item(at index: Int) -> Item? {
+        guard let solution, index >= 0, index < total else { return nil }
+        return index < solution.steps.count ? Item(kind: .step, text: solution.steps[index]) : Item(kind: .answer, text: solution.finalAnswer)
+    }
+
+    /// The tutor put the next line on the page.
+    func noteWritten() {
+        guard phase == .writing, written < total else { return }
+        written += 1
+    }
+
+    /// Fetches the solution (or uses the one already fetched) and returns once it is ready to be written (or why it is not). A second
+    /// call while one is loading waits for the same answer. Starts over from the first step.
     @discardableResult
     func open(source: Source) async -> Outcome {
         if let solution {
-            phase = .shown(solution)
+            written = 0
+            phase = .writing
             env.log.record("show_me_reopened", ["source": source.rawValue, "problem_id": problem.id])
-            return .shown(solution)
+            return .ready(solution)
         }
         if let running = inFlight {
             phase = .loading
@@ -91,10 +124,14 @@ final class ShowMeSession: ObservableObject {
         return outcome
     }
 
-    func close() {
-        guard phase != .closed else { return }
-        env.log.record("show_me_closed", ["was": Self.label(phase), "problem_id": problem.id])
-        phase = .closed
+    /// Clear tutor ink: nothing is being written any more. The fetched solution is kept, so pressing Show me how again starts the same
+    /// solution over without another request.
+    func reset() {
+        guard phase != .idle else { return }
+        env.log.record("show_me_reset", ["was": Self.label(phase), "written": written, "problem_id": problem.id])
+        phase = .idle
+        written = 0
+        next = .idle
     }
 
     func stop() {
@@ -136,12 +173,13 @@ final class ShowMeSession: ObservableObject {
                 return .notChecked
             }
             solution = found
-            phase = .shown(found)
+            written = 0
+            phase = .writing
             env.log.record("show_me_shown", [
                 "source": source.rawValue, "steps": found.steps.count, "latency_ms": latency, "stored": response.model == "stored",
                 "model": response.model ?? "?", "request_id": response.requestId ?? "?", "problem_id": problem.id
             ])
-            return .shown(found)
+            return .ready(found)
         } catch {
             guard !stopped, !Task.isCancelled else { return .stopped }
             let (student, detail) = TutorError.describe(error)
@@ -158,7 +196,7 @@ final class ShowMeSession: ObservableObject {
     /// Asks for a checked problem like the one just shown (the `practice` action, with no example: what was shown is already stored
     /// or checked) and hands it to the screen, which swaps the page to it.
     func tryOneLikeIt() {
-        guard case .shown(let shown) = phase, next != .preparing else { return }
+        guard phase == .writing, let shown = solution, next != .preparing else { return }
         if let block = env.account.block {
             next = .failed(block.message)
             env.log.record("like_it_blocked", ["why": block.logLabel])
@@ -217,9 +255,9 @@ final class ShowMeSession: ObservableObject {
 
     private static func label(_ phase: Phase) -> String {
         switch phase {
-        case .closed: return "closed"
+        case .idle: return "idle"
         case .loading: return "loading"
-        case .shown: return "shown"
+        case .writing: return "writing"
         case .notChecked: return "not_checked"
         case .failed: return "failed"
         }

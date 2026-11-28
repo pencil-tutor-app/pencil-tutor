@@ -62,9 +62,11 @@ enum UISnapshot {
     }
 }
 
-/// Debug builds only. Presses Show me how and Try one like it on whatever problem page is open, at set times after launch, so the
-/// flow can be checked on a real iPad with nobody tapping: `--qa-show-me "show@10,like@25,show@70"` (action, then seconds after
-/// launch; actions: `show`, `like`). Each press is logged as `qa_show_me_pressed`, a press with no page open as `qa_show_me_skipped`.
+/// Debug builds only. Presses the Show me how buttons on whatever problem page is open, at set times after launch, so the flow can be
+/// checked on a real iPad with nobody tapping: `--qa-show-me "show@10,next@20,next@30,like@60"` (action, then seconds after launch).
+/// Actions: `show` (Show me how: writes the first step, or corrects the circled line when a circle is on the page), `next` (the Next
+/// button), `correct` (Show me how, but only when a circle is on the page), `check` (Check my work), `clear` (Clear tutor ink) and `like`
+/// (Try one like it). Each press is logged as `qa_show_me_pressed`, a press that could not be made as `qa_show_me_skipped` with the reason.
 @MainActor
 enum QAShowMe {
     /// The page on screen now; set by the problem page when it appears, so a press after Try one like it reaches the new page.
@@ -93,7 +95,16 @@ enum QAShowMe {
                 }
                 switch press.action {
                 case "show": session.showMeHow()
-                case "like": session.showMe.tryOneLikeIt()
+                case "next": session.showMeNext(source: "qa")
+                case "check": session.checkMyWork()
+                case "clear": session.clearTutorInk(why: "qa")
+                case "like": session.tryOneLikeIt()
+                case "correct":
+                    guard !session.marks.isEmpty else {
+                        log.record("qa_show_me_skipped", ["n": number, "action": press.action, "reason": "no_circle_on_the_page"])
+                        return
+                    }
+                    session.showMeHow()
                 default:
                     log.record("qa_show_me_skipped", ["n": number, "action": press.action, "reason": "unknown_action"])
                     return

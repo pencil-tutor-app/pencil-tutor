@@ -78,7 +78,7 @@ enum InkReplay {
         }
     }
 
-    // MARK: - Loading and turning a script into PencilKit strokes (pure, unit tested)
+    // MARK: - Loading and turning a script into PencilKit strokes (pure, unit tested; the stroke itself is `PenStroke`, shared with the tutor's ink)
 
     static func load(named name: String) throws -> InkScript {
         let url: URL
@@ -113,17 +113,8 @@ enum InkReplay {
 
     /// A real stroke from scripted points. Time offsets are seconds from the stroke's first point and never go backwards.
     static func makeStroke(_ stroke: InkScript.Stroke, origin: CGPoint, ink: PKInk, width: CGFloat, createdAt: Date) -> PKStroke {
-        let startTime = stroke.points[0][2]
-        var lastOffset: TimeInterval = 0
-        let controlPoints = stroke.points.map { point -> PKStrokePoint in
-            let offset = max(lastOffset, point[2] - startTime)
-            lastOffset = offset
-            let force = CGFloat(min(1, max(0, point[3])))
-            let nib = width * (0.7 + 0.6 * force)
-            return PKStrokePoint(location: CGPoint(x: origin.x + point[0], y: origin.y + point[1]), timeOffset: offset,
-                                 size: CGSize(width: nib, height: nib), opacity: 1, force: force, azimuth: 0, altitude: .pi / 2)
-        }
-        return PKStroke(ink: ink, path: PKStrokePath(controlPoints: controlPoints, creationDate: createdAt))
+        PenStroke.make(points: stroke.points.map { CGPoint(x: origin.x + $0[0], y: origin.y + $0[1]) },
+                       forces: stroke.points.map { CGFloat($0[3]) }, times: stroke.points.map { $0[2] }, ink: ink, width: width, createdAt: createdAt)
     }
 
     // MARK: - Running

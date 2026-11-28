@@ -19,9 +19,15 @@ protocol TutorClient: MemoryAPI {
     func teachPractice(_ request: TeachPracticeRequest) async throws -> TeachPracticeResponse
     /// "Show me how": the full worked solution of the problem on the page.
     func teachSolve(_ request: TeachSolveRequest) async throws -> TeachSolveResponse
+    /// "Show me how" on a flagged line: which ink is wrong, and what to write in its place (checked by a second look).
+    func teachCorrect(_ request: TeachCorrectRequest) async throws -> TeachCorrectResponse
 }
 
 extension TutorClient {
+    func teachCorrect(_ request: TeachCorrectRequest) async throws -> TeachCorrectResponse {
+        throw TutorError.notConfigured(reason: "this tutor client does not teach")
+    }
+
     func teachSolve(_ request: TeachSolveRequest) async throws -> TeachSolveResponse {
         throw TutorError.notConfigured(reason: "this tutor client does not teach")
     }
@@ -80,6 +86,10 @@ struct MeteredTutorClient: TutorClient {
 
     func teachSolve(_ request: TeachSolveRequest) async throws -> TeachSolveResponse {
         try await report { try await inner.teachSolve(request) } allowance: { $0.allowance }
+    }
+
+    func teachCorrect(_ request: TeachCorrectRequest) async throws -> TeachCorrectResponse {
+        try await report { try await inner.teachCorrect(request) } allowance: { $0.allowance }
     }
 
     func memoryStatus() async throws -> MemoryStatusResponse {
@@ -358,6 +368,15 @@ struct ScriptedTutorClient: TutorClient {
             return TeachSolveResponse(solution: nil, reason: "not_checked", requestId: "scripted-solve", model: "scripted", latencyMs: 300)
         }
         return TeachSolveResponse(solution: Self.scriptedSolution, reason: nil, requestId: "scripted-solve", model: "scripted", latencyMs: 300)
+    }
+
+    /// The scripted tutor strikes the first tag and writes this above it, whatever the page holds.
+    static let scriptedCorrection = TeachCorrection(tags: [1], replacement: "x = 4", explanation: "The last number is not what the line before gives you.")
+
+    func teachCorrect(_ request: TeachCorrectRequest) async throws -> TeachCorrectResponse {
+        try await Task.sleep(nanoseconds: Self.latencyNanoseconds)
+        return TeachCorrectResponse(correction: Self.scriptedCorrection, reason: nil, drawingRevision: request.drawingRevision,
+                                    requestId: "scripted-correct", model: "scripted", latencyMs: 300)
     }
 
     func ask(_ request: AskRequest) async throws -> AskResponse {

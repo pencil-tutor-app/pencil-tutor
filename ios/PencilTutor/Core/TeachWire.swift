@@ -242,3 +242,75 @@ struct TeachPracticeResponse: Codable, Equatable {
         case latencyMs = "latency_ms"
     }
 }
+
+// MARK: - The tutor writes on the page (docs/tutor-ink-plan.md)
+
+/// One line of the tutor's ink as text: its number (stable while the page stays), what kind of line it is and what it says. At most 24 of
+/// them, 200 characters each, are sent with a consult or an ask.
+struct TutorWroteWire: Codable, Equatable {
+    var n: Int
+    /// `step`, `answer` or `correction`.
+    var kind: String
+    var text: String
+}
+
+/// A numbered tag the app drew under one piece of ink of the flagged line, in pixels of the picture that was sent.
+struct TeachTagWire: Codable, Equatable {
+    var id: Int
+    var x: Double
+    var y: Double
+    var w: Double
+    var h: Double
+}
+
+/// Action `correct`: the page picture with numbered tags under the flagged line's ink, in; which tags are wrong and what to write in
+/// their place, out. `drawingRevision` says which version of the page the picture is, so a late answer can be refused.
+struct TeachCorrectRequest: Codable, Equatable {
+    var action = "correct"
+    var sessionId: String
+    var course: String
+    var problemId: String
+    var problemText: String? = nil
+    var problemRef: String? = nil
+    var drawingRevision: Int
+    var imagePngBase64: String
+    var flaggedLine: Int
+    var tags: [TeachTagWire]
+
+    private enum CodingKeys: String, CodingKey {
+        case action, course, tags
+        case sessionId = "session_id"
+        case problemId = "problem_id"
+        case problemText = "problem_text"
+        case problemRef = "problem_ref"
+        case drawingRevision = "drawing_revision"
+        case imagePngBase64 = "image_png_base64"
+        case flaggedLine = "flagged_line"
+    }
+}
+
+/// What the tutor may strike and write: the tag numbers to strike, the text to write above them, and a line of plain words about the slip.
+struct TeachCorrection: Codable, Equatable {
+    var tags: [Int]
+    var replacement: String
+    var explanation: String
+}
+
+struct TeachCorrectResponse: Codable, Equatable {
+    /// Nil with `reason`: `no_slip_found` (the line is right as far as the tutor can tell) or `not_checked` (the second look did not
+    /// agree). The app never strikes anything the check did not accept.
+    var correction: TeachCorrection?
+    var reason: String?
+    var drawingRevision: Int?
+    var requestId: String?
+    var model: String?
+    var latencyMs: Int?
+    var allowance: Allowance? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case correction, reason, model, allowance
+        case drawingRevision = "drawing_revision"
+        case requestId = "request_id"
+        case latencyMs = "latency_ms"
+    }
+}
