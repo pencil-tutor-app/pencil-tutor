@@ -128,7 +128,7 @@ final class TutorInkFlowTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(ratio, 0.8, "'\(text)' over a struck height of \(height): \(ratio)")
                 XCTAssertLessThanOrEqual(ratio, 1.2, "'\(text)' over a struck height of \(height): \(ratio)")
                 XCTAssertEqual(struck.minY - writingBox(of: correction).maxY, TutorInkFlow.correctionGap, accuracy: 1.0, "written just above the struck ink")
-                XCTAssertEqual(writingBox(of: correction).minX, struck.minX, accuracy: 8, "starting over it")
+                XCTAssertEqual(writingBox(of: correction).minX, struck.minX, accuracy: 1.0, "starting over it")
             }
         }
     }

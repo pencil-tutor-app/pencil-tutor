@@ -76,8 +76,10 @@ enum TutorInkFlow {
             cap = next
             writing = write(cap)
         }
+        // Just above the struck ink, its left edge over the struck ink's left edge (the slant would otherwise start it a few points to the right).
         let above = (union.minY - correctionGap) - writing.box.maxY
-        let placed = writing.moved(by: CGSize(width: 0, height: above)).written(withPenWidth: penWidth)
+        let aligned = union.minX - writing.box.minX
+        let placed = writing.moved(by: CGSize(width: aligned, height: above)).written(withPenWidth: penWidth)
         let strike = TutorInkScribe.strike(through: struck, penWidth: penWidth)
         return Correction(plan: TutorInkScribe.sequence(strike, then: placed), strike: strike, writing: placed)
     }

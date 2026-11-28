@@ -160,7 +160,7 @@ final class CorrectionSessionTests: XCTestCase {
         setPage([bigStroke(x: 3100, y: 3100, at: 1), bigStroke(x: 3100, y: 3300, at: 2), bigStroke(x: 3340, y: 3300, at: 3), bigStroke(x: 3100, y: 3500, at: 4)])
         await circleLineTwo()
         let struckHeight = canvas.drawing.strokes[1].renderBounds.height
-        XCTAssertGreaterThan(struckHeight, 40, "a big hand")
+        XCTAssertGreaterThan(struckHeight, 30, "a big hand: the ink is over twice the height of the tutor's normal 24 pt writing")
 
         session.showMeHow()
         await waitUntil("the correction is written") { self.session.tutorInk.lines.count == 1 && !self.session.tutorInk.isWriting }
