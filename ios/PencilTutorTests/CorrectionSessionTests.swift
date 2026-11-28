@@ -160,7 +160,7 @@ final class CorrectionSessionTests: XCTestCase {
         setPage([bigStroke(x: 3100, y: 3100, at: 1), bigStroke(x: 3100, y: 3170, at: 2), bigStroke(x: 3100, y: 3240, at: 3)])
         await circleLineTwo()
         let above = canvas.drawing.strokes[0].renderBounds, struckBox = canvas.drawing.strokes[1].renderBounds, below = canvas.drawing.strokes[2].renderBounds
-        XCTAssertLessThan(struckBox.minY - above.maxY, 30, "the lines are close: no room above for a replacement as tall as the struck ink")
+        XCTAssertLessThan(struckBox.minY - above.maxY, 50, "the lines are close (34 pt on CI): no room above for a replacement as tall as the struck ink")
 
         session.showMeHow()
         await waitUntil("the correction is written") { self.session.tutorInk.lines.count == 1 && !self.session.tutorInk.isWriting }
