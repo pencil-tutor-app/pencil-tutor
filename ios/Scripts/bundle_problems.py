@@ -5,6 +5,7 @@ Writes into the app's resources folder:
   courses.json          the manifest: slug, title, group, grade, count and the resource name of each course
   course-<slug>.json    the problems of one course
   problems.json         the original twelve BC Math 9 unit 3 problems (kept for the older flat list)
+  tutor-glyphs.json     the pen glyphs the tutor writes with (shared/tutor-ink/glyphs.json)
 
 Only the fields the iPad needs are copied (id, prompt_plain, prompt_latex, prompt_parts). The worked solutions and final
 answers stay on the server, so a student cannot read them out of the app. The manifest is shared/courses/index.json, built by
@@ -103,8 +104,14 @@ def main():
     legacy = trim(load_json(os.path.join(shared, "problems.json"), "problem bank"), "problems.json")
     write(os.path.join(dest_dir, "problems.json"), legacy)
 
-    print("bundle_problems: wrote %d courses, %d problems (+ %d legacy) to %s (dropped worked_solution, final_answer, source)"
-          % (len(bundled), total, len(legacy), dest_dir))
+    # The tutor's pen glyphs (tools/handwriting/tutor_glyphs.py builds the file; server/test/tutor-ink-glyphs.test.ts guards its coverage).
+    glyphs = load_json(os.path.join(shared, "tutor-ink", "glyphs.json"), "tutor ink glyphs")
+    if not isinstance(glyphs, dict) or len(glyphs.get("glyphs", {})) < 200:
+        fail("shared/tutor-ink/glyphs.json must hold the tutor's glyph table (run tools/handwriting/tutor_glyphs.py)")
+    write(os.path.join(dest_dir, "tutor-glyphs.json"), glyphs)
+
+    print("bundle_problems: wrote %d courses, %d problems (+ %d legacy) and %d tutor glyphs to %s (dropped worked_solution, final_answer, source)"
+          % (len(bundled), total, len(legacy), len(glyphs["glyphs"]), dest_dir))
 
 
 if __name__ == "__main__":
