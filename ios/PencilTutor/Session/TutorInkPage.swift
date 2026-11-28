@@ -160,7 +160,7 @@ final class TutorInkPage: ObservableObject {
         for stroke in plan.strokes {
             guard stroke.start <= elapsed else { break }
             if stroke.end <= elapsed {
-                out.append(PenStroke.make(points: stroke.points, forces: stroke.forces, times: stroke.times, ink: ink, width: Self.penWidth, createdAt: createdAt))
+                out.append(PenStroke.make(points: stroke.points, forces: stroke.forces, times: stroke.times, ink: ink, width: stroke.width > 0 ? stroke.width : Self.penWidth, createdAt: createdAt))
                 continue
             }
             // The pen is on this one: every point it has passed, and the spot it is at now.
@@ -177,7 +177,7 @@ final class TutorInkPage: ObservableObject {
                 forces.append(stroke.forces[next]); times.append(elapsed)
             }
             if points.count >= 2 {
-                out.append(PenStroke.make(points: points, forces: forces, times: times, ink: ink, width: Self.penWidth, createdAt: createdAt))
+                out.append(PenStroke.make(points: points, forces: forces, times: times, ink: ink, width: stroke.width > 0 ? stroke.width : Self.penWidth, createdAt: createdAt))
             }
             break
         }

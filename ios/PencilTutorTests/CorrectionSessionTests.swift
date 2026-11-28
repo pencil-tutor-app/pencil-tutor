@@ -59,6 +59,16 @@ final class CorrectionSessionTests: XCTestCase {
         return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: epoch.addingTimeInterval(seconds)))
     }
 
+    /// A big, thick stroke (a 7 pt pen, 36 pt tall: the size of the writing on the iPad in the first silent run), 200 pt wide.
+    private func bigStroke(x: CGFloat, y: CGFloat, at seconds: TimeInterval) -> PKStroke {
+        var points: [PKStrokePoint] = []
+        for step in 0..<11 {
+            points.append(PKStrokePoint(location: CGPoint(x: x + CGFloat(step) * 20, y: y + (step % 2 == 0 ? 0 : 36)),
+                                        timeOffset: Double(step) * 0.01, size: CGSize(width: 7, height: 7), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2))
+        }
+        return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: epoch.addingTimeInterval(seconds)))
+    }
+
     /// Three lines: one stroke; two strokes 20 pt apart (two pieces to tag); one stroke.
     private func threeLinePage(x: CGFloat = 3100) -> [PKStroke] {
         [penStroke(x: x, y: 3100, at: 1), penStroke(x: x, y: 3200, at: 2), penStroke(x: x + 240, y: 3200, at: 3), penStroke(x: x, y: 3300, at: 4)]
@@ -141,6 +151,27 @@ final class CorrectionSessionTests: XCTestCase {
         XCTAssertEqual(logRecords("tutor_ink_started").first?["purpose"] as? String, "correction")
         XCTAssertEqual(client.solveRequests.count, 0, "a circled line is corrected, not solved from the top")
         XCTAssertEqual(session.tutorInk.tutorWrote(), [TutorWroteWire(n: 1, kind: "correction", text: "x = 4")])
+    }
+
+    /// The silent run on the iPad (2026-11-29): the replacement "2" was a third of the height of the struck "3" and the strike was thin. Now the replacement
+    /// is as tall as the struck ink (80 to 120 percent of the tag's height) and the strike and the writing are as thick as the student's pen.
+    func testTheReplacementIsAsTallAsTheStruckInkAndTheStrikeIsAsThickAsTheStudentsPen() async throws {
+        await makeSession()
+        setPage([bigStroke(x: 3100, y: 3100, at: 1), bigStroke(x: 3100, y: 3300, at: 2), bigStroke(x: 3340, y: 3300, at: 3), bigStroke(x: 3100, y: 3500, at: 4)])
+        await circleLineTwo()
+        let struckHeight = canvas.drawing.strokes[1].renderBounds.height
+        XCTAssertGreaterThan(struckHeight, 30, "a big hand: the ink is over twice the height of the tutor's normal 24 pt writing")
+
+        session.showMeHow()
+        await waitUntil("the correction is written") { self.session.tutorInk.lines.count == 1 && !self.session.tutorInk.isWriting }
+        let written = try XCTUnwrap(session.tutorInk.lines.first)
+        let strikeStrokes = written.plan.strokes.prefix(1)
+        let replacement = written.plan.strokes.dropFirst(1).map(\.points)
+        let height = try XCTUnwrap(TutorInkScribe.bounds(of: replacement)).height
+        XCTAssertGreaterThanOrEqual(height / struckHeight, 0.8, "the replacement \(height) pt against the struck ink's \(struckHeight) pt")
+        XCTAssertLessThanOrEqual(height / struckHeight, 1.2, "the replacement \(height) pt against the struck ink's \(struckHeight) pt")
+        XCTAssertGreaterThanOrEqual(strikeStrokes.first?.width ?? 0, 7, "the strike is as thick as the student's 7 pt pen")
+        XCTAssertTrue(written.plan.strokes.allSatisfy { $0.width >= 7 }, "and so is the writing")
     }
 
     func testTheLiveVoiceIsToldWhatTheSlipWasOnceTheStrikeIsGoingOntoThePage() async {

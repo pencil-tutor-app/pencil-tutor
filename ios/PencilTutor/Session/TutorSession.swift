@@ -1047,10 +1047,10 @@ final class TutorSession: ObservableObject {
         let index = showMe.written
         let total = showMe.total
         let cap = Self.tutorCap
-        let origin = nextTutorOrigin(cap: cap)
-        let plan = TutorInkScribe.plan(
-            text: item.text, cap: Double(cap), maxWidth: Double(tutorLineWidth(from: origin.x)), origin: origin,
-            prefix: item.kind == .answer ? "Answer:" : "\(index + 1).", table: table
+        let placement = nextTutorPlacement(cap: cap)
+        let plan = TutorInkFlow.step(
+            text: item.text, prefix: item.kind == .answer ? "Answer:" : "\(index + 1).", cap: Double(cap), left: placement.left, top: placement.top,
+            visible: placement.visible, table: table
         )
         noteTutorInkStarted(purpose: "show_me", plan: plan, extra: ["step": index + 1, "of": total, "source": source])
         let isLast = index + 1 == total
@@ -1156,35 +1156,37 @@ final class TutorSession: ObservableObject {
     /// Cap height of the tutor's writing, a little under a student's own.
     private static let tutorCap: CGFloat = 24
 
-    /// Where the next step goes: from the top of a blank page; otherwise under the student's last line, left-aligned with it; under
-    /// the tutor's own last line when it has written before. The point is the left end of the first baseline, in page points.
-    private func nextTutorOrigin(cap: CGFloat) -> CGPoint {
-        // The first line goes below the floating card and the action pill (about 130 pt from the page's origin, as the synthetic hands in
-        // tools/handwriting start theirs), so the pill never covers it.
-        let blankPage = CGPoint(x: PageGeometry.homeReserve + 80, y: PageGeometry.homeReserve + 130)
-        guard let canvas else { return blankPage }
+    /// The part of the page on screen now, in page points (the first screen when no canvas is attached).
+    private func visiblePage() -> CGRect {
+        guard let canvas, canvas.bounds.width > 1 else {
+            return CGRect(x: PageGeometry.homeReserve, y: PageGeometry.homeReserve, width: 1080, height: 810)
+        }
+        return PageGeometry.visibleRect(offset: canvas.contentOffset, viewport: canvas.bounds.size, zoom: canvas.zoomScale)
+    }
+
+    /// Where the next step goes: from the top of a blank page; otherwise under the student's last line, left-aligned with it; under the
+    /// tutor's own last line when it has written before. `top` is where the top of the step's ink goes: below the real ink of what is
+    /// already there (the laid-out bounds, matrices and fractions included) plus a gap, not one fixed line pitch below a baseline.
+    private func nextTutorPlacement(cap: CGFloat) -> (left: CGFloat, top: CGFloat, visible: CGRect) {
+        let visible = visiblePage()
+        // The first line goes below the floating card and the action pill (about 100 pt below the page's origin), so the pill never covers it.
+        let blankLeft = visible.minX + 80
+        let blankTop = PageGeometry.homeReserve + 100
+        guard let canvas else { return (blankLeft, blankTop, visible) }
         let student = grouper.group(Self.inkStrokes(from: canvas.drawing)).filter { !$0.isSideCalculation }
         let solutionLeft = tutorInk.lines.first { $0.kind != .correction }?.plan.box.minX
-        let left = solutionLeft ?? student.map { $0.box.minX }.min() ?? (PageGeometry.homeReserve + 80)
+        let left = solutionLeft ?? student.map { $0.box.minX }.min() ?? blankLeft
         let bottom = [tutorInk.bounds?.maxY, student.map { $0.box.maxY }.max()].compactMap { $0 }.max()
-        return CGPoint(x: left, y: bottom.map { $0 + cap * 1.7 } ?? blankPage.y)
+        return (left, TutorInkFlow.top(after: bottom, firstTop: blankTop, cap: Double(cap)), visible)
     }
 
-    /// How wide a line of the tutor's writing may be from `left`: to the right edge of what is on screen, so a step wraps instead of
-    /// running off the page.
-    private func tutorLineWidth(from left: CGFloat) -> CGFloat {
-        guard let canvas, canvas.bounds.width > 1 else { return 900 }
-        let visible = PageGeometry.visibleRect(offset: canvas.contentOffset, viewport: canvas.bounds.size, zoom: canvas.zoomScale)
-        return max(360, visible.maxX - 48 - left)
-    }
-
-    /// A line of the tutor's ink has started: the page grows to hold it and scrolls to it if it is off screen.
+    /// A line of the tutor's ink has started: the page grows to hold it and scrolls to it if it is off screen, as little as it can.
     private func tutorLineStarted(_ line: TutorInkPage.Line) {
         syncPageSize(reason: "tutor_ink")
         guard let canvas else { return }
         let zoom = canvas.zoomScale
-        guard let target = PageGeometry.offsetToReveal(box: line.plan.box, offset: canvas.contentOffset, zoom: zoom, viewport: canvas.bounds.size,
-                                                       contentSize: canvas.contentSize, topClearance: topClearance) else { return }
+        guard let target = PageGeometry.offsetToRevealInk(box: line.plan.box, offset: canvas.contentOffset, zoom: zoom, viewport: canvas.bounds.size,
+                                                          contentSize: canvas.contentSize, topClearance: topClearance) else { return }
         env.log.record("scrolled_to_tutor_ink", [
             "line": line.id, "from": "\(Int(canvas.contentOffset.x)),\(Int(canvas.contentOffset.y))", "to": "\(Int(target.x)),\(Int(target.y))",
             "zoom": String(format: "%.2f", zoom), "problem_id": problem.id
@@ -1195,7 +1197,7 @@ final class TutorSession: ObservableObject {
     private func noteTutorInkStarted(purpose: String, plan: TutorInkPlan, extra: [String: Any] = [:]) {
         var fields: [String: Any] = [
             "purpose": purpose, "steps": 1, "strokes": plan.strokes.count, "rows": plan.rows, "fallbacks": plan.fallbacks.count,
-            "planned_ms": Int(plan.duration * 1000), "problem_id": problem.id
+            "planned_ms": Int(plan.duration * 1000), "cap": Int(plan.cap), "overflows": plan.overflows, "problem_id": problem.id
         ]
         fields.merge(extra) { current, _ in current }
         env.log.record("tutor_ink_started", fields)
@@ -1331,7 +1333,8 @@ final class TutorSession: ObservableObject {
             fields["replacement_chars"] = replacement.count
             if Self.logsWords { fields["replacement"] = replacement; fields["explanation"] = fix.explanation }
             env.log.record("correct_answered", fields)
-            await writeCorrection(struck: struck, lineBox: pending.lineBox, lineIndex: line.index, replacement: replacement, explanation: fix.explanation)
+            await writeCorrection(struck: struck, lineTags: pending.tags, lineBox: pending.lineBox, lineIndex: line.index, replacement: replacement,
+                                  explanation: fix.explanation)
         } catch {
             guard !stopped, !Task.isCancelled else { return }
             noteIfPracticeExpired(error)
@@ -1341,24 +1344,20 @@ final class TutorSession: ObservableObject {
         }
     }
 
-    /// Strikes the wrong pieces and writes the right term just above them, then says what the slip was.
-    private func writeCorrection(struck: [InkTag], lineBox: CGRect, lineIndex: Int, replacement: String, explanation: String) async {
+    /// Strikes the wrong pieces and writes the right term just above them, then says what the slip was. The right term is written as tall as
+    /// the ink it replaces (`TutorInkFlow.correction`), and strike and term are drawn with a pen at least as thick as the student's own at that spot.
+    private func writeCorrection(struck: [InkTag], lineTags: [InkTag], lineBox: CGRect, lineIndex: Int, replacement: String, explanation: String) async {
         guard let table = TutorGlyphTable.bundled else {
             env.log.record("tutor_ink_failed", ["reason": "glyph_table_missing", "detail": TutorGlyphTable.loadFailure ?? "?", "purpose": "correction"])
             explainSlipInWords(marks.last, why: "no_glyphs")
             return
         }
-        let union = struck.map(\.box).reduce(CGRect.null) { $0.union($1) }
-        // The room above the struck ink is what the line above leaves (read from the page as it is now: a re-anchor may have moved it): the
-        // right term is written as large as that allows, at least 16 pt.
-        let linesNow = canvas.map { grouper.group(Self.inkStrokes(from: $0.drawing)) } ?? []
-        let previousBottom = linesNow.filter { $0.box.maxY <= lineBox.minY + 1 }.map { $0.box.maxY }.max()
-        let free = previousBottom.map { union.minY - $0 } ?? 60
-        let cap = min(Self.tutorCap, max(16, free * 0.85))
-        let origin = CGPoint(x: union.minX, y: union.minY - 4)
-        let strike = TutorInkScribe.strike(through: struck.map(\.box))
-        let writing = TutorInkScribe.plan(text: replacement, cap: Double(cap), maxWidth: Double(tutorLineWidth(from: origin.x)), origin: origin, table: table)
-        let plan = TutorInkScribe.sequence(strike, then: writing)
+        let studentWidth = studentPenWidth(under: struck)
+        let correction = TutorInkFlow.correction(
+            struck: struck.map(\.box), typicalHeight: TutorInkFlow.typicalHeight(of: lineTags), replacement: replacement,
+            penWidth: max(TutorInkPage.penWidth, studentWidth), visible: visiblePage(), table: table
+        )
+        let plan = correction.plan
         noteTutorInkStarted(purpose: "correction", plan: plan, extra: ["tags_struck": struck.count, "line": lineIndex])
         speakShowMe(live: LiveContext.correctionWritten(line: lineIndex, explanation: explanation), base: explanation, purpose: "correction")
         let outcome = await tutorInk.write(kind: .correction, text: replacement, plan: plan)
@@ -1369,6 +1368,21 @@ final class TutorSession: ObservableObject {
         case .interrupted:
             env.log.record("tutor_ink_interrupted", ["purpose": "correction", "problem_id": problem.id])
         }
+    }
+
+    /// How thick the student's pen is under these tags: the mean width of the nib along their strokes (0 when there is nothing to measure).
+    private func studentPenWidth(under tags: [InkTag]) -> CGFloat {
+        guard let canvas else { return 0 }
+        let strokes = canvas.drawing.strokes
+        var sum: CGFloat = 0
+        var count: CGFloat = 0
+        for id in Set(tags.flatMap(\.strokeIDs)) where strokes.indices.contains(id) {
+            for point in strokes[id].path {
+                sum += point.size.width
+                count += 1
+            }
+        }
+        return count > 0 ? sum / count : 0
     }
 
     /// The tutor could not point at the exact term (or was not asked to): the circle stays and the voice explains the slip in words, with

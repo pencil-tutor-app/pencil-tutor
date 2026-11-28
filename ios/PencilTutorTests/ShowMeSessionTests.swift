@@ -38,7 +38,7 @@ final class ShowMeSessionTests: XCTestCase {
 
     // MARK: - Fixtures
 
-    private func makeSession(problem: Problem? = nil, courseSlug: String? = "linear-algebra", live: Bool = false) async {
+    private func makeSession(problem: Problem? = nil, courseSlug: String? = "linear-algebra", live: Bool = false, width: CGFloat = 1180) async {
         transport = FakeLiveTransport()
         let liveTransport = transport!
         var factory: (@MainActor () -> LiveTransport)?
@@ -46,7 +46,7 @@ final class ShowMeSessionTests: XCTestCase {
         env = AppEnvironment(forTesting: client, log: log, livePlan: live, makeLiveTransport: factory)
         env.settings.idleSeconds = 3600
         session = TutorSession(problem: problem ?? bank, env: env, courseSlug: courseSlug, inkSpeed: 200)
-        canvas = PKCanvasView(frame: CGRect(x: 0, y: 0, width: 1180, height: 820))
+        canvas = PKCanvasView(frame: CGRect(x: 0, y: 0, width: width, height: 820))
         session.attach(canvas: canvas)
         if live {
             session.begin()
@@ -200,6 +200,30 @@ final class ShowMeSessionTests: XCTestCase {
         let second = session.tutorInk.lines[1].plan.box
         XCTAssertGreaterThan(second.minY, written.maxY - 1)
         XCTAssertEqual(second.minX, written.minX, accuracy: 8)
+    }
+
+    /// The page of the first silent run on the iPad (2026-11-29): la-02, four steps with a 3 x 4 matrix, on a 1080 pt wide screen. The steps overlapped and
+    /// step 2 ran off the right edge because the page was scrolled sideways after the line was measured.
+    func testTheLa02SolutionOnA1080PointPageNeverOverlapsNeverRunsOffTheRightEdgeAndNeverScrollsSideways() async {
+        client.answerSolve(.success(FakeTutorClient.solved(steps: La02Fixture.steps, finalAnswer: La02Fixture.answer)))
+        await makeSession(problem: Problem(id: "la-02", promptPlain: statement), width: 1080)
+        let offsetBefore = canvas.contentOffset.x
+        await showFirstStep()
+        for count in 2...8 { await pressNext(untilWritten: count) }
+        await waitUntil("the pen is up") { !self.session.tutorInk.isWriting }
+
+        let boxes = session.tutorInk.lines.map(\.plan.box)
+        XCTAssertEqual(boxes.count, 8)
+        for i in 0..<boxes.count {
+            for j in (i + 1)..<boxes.count { XCTAssertFalse(boxes[i].intersects(boxes[j]), "step \(i + 1) and step \(j + 1) overlap: \(boxes[i]) \(boxes[j])") }
+        }
+        let visible = PageGeometry.visibleRect(offset: canvas.contentOffset, viewport: canvas.bounds.size, zoom: canvas.zoomScale)
+        XCTAssertEqual(canvas.contentOffset.x, offsetBefore, accuracy: 0.5, "the page was not scrolled sideways to show a line")
+        for (index, box) in boxes.enumerated() {
+            XCTAssertLessThanOrEqual(box.maxX, visible.maxX - TutorInkFlow.rightMargin + 0.5, "step \(index + 1) ends at \(box.maxX), screen edge \(visible.maxX)")
+            XCTAssertGreaterThanOrEqual(box.minX, visible.minX, "step \(index + 1) starts on screen")
+        }
+        XCTAssertTrue(session.tutorInk.lines.allSatisfy { !$0.plan.overflows && $0.plan.cap >= TutorInkFlow.minimumCap })
     }
 
     func testThePageGrowsToHoldTheTutorsInkAndSnapshotsOfThePageHoldTheStudentsInkOnly() async {
