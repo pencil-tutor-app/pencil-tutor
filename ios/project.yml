@@ -24,7 +24,7 @@ settings:
     TARGETED_DEVICE_FAMILY: "2"
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: NO
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
@@ -40,7 +40,11 @@ targets:
     info:
       path: PencilTutor/Info.plist
       properties:
-        CFBundleDisplayName: Pencil Tutor
+        CFBundleDisplayName: Smart Tutor
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.education
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -49,12 +53,15 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSMicrophoneUsageDescription: Pencil Tutor listens so you can ask the tutor a question. Tap the microphone button, ask, then tap it again to send.
+        NSMicrophoneUsageDescription: Smart Tutor listens so you can ask the tutor a question. Tap the microphone button, ask, then tap it again to send.
         SERVER_URL: $(SERVER_URL)
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.edwardtran.penciltutor
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
         PRODUCT_NAME: PencilTutor
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The application preset sets "1,2" on the target, which beats the project-level "2" above; iPad only must be said here.
+        TARGETED_DEVICE_FAMILY: "2"
     postBuildScripts:
       - name: Bundle problem prompts
         script: /usr/bin/python3 "$SRCROOT/Scripts/bundle_problems.py"
