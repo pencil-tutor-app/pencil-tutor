@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { SCRIPTED_TRANSCRIPT } from "./decision.js";
 import { apiKeyFor, ConfigError, missingKeyReason, roleConfig, teachLevel, type Level, type RoleConfig } from "./config.js";
+import { addCounted, addReserve, FREE_MAX_AUDIO_BYTES, maxOutputTokensOf, notCalled, sttReserve, textReserve, type Counted, type Reserve } from "./free-config.js";
+import { countModelResult, countTranscription, paidCall, refuse } from "./free-spend.js";
 import { defaultDeps, gate, issueReason, meterActivity, type Deps, type GateOpen } from "./gate.js";
 import { CorrectRequestFields } from "./correct-policy.js";
 import { RequestCtx, readJson } from "./http.js";
@@ -39,7 +41,7 @@ import {
   SolverOutputSchema,
   type Example,
 } from "./teach-policy.js";
-import { checkCorrection, SCRIPTED_CORRECTION, type Correction } from "./teach-correct.js";
+import { checkCorrection, SCRIPTED_CORRECTION, type CorrectChecked, type Correction } from "./teach-correct.js";
 import { runStructured, type StructuredResult } from "./teach-models.js";
 import type { ModelFailure } from "./models.js";
 import { usageFields, type UsageReport } from "./usage.js";
@@ -148,9 +150,14 @@ type Checked = { verdict: Verdict; flags?: CompareFlags; solve?: UsageReport; co
 // Call 2: the comparer sees the statement, the proposed steps and answer, and the solver's answer, and returns
 // { equivalent, single_answer, first_wrong_step }. The reference is accepted only when both agree, the answer is single and no
 // step is wrong. Never retried, never regenerated: a failed check is reported as it is.
-export async function checkStatement(deps: Deps, checker: { cfg: RoleConfig; key: string }, item: { statement: string; steps: string[]; finalAnswer: string }): Promise<Checked> {
+export async function checkStatement(
+  deps: Deps,
+  checker: { cfg: RoleConfig; key: string },
+  item: { statement: string; steps: string[]; finalAnswer: string },
+  maxOutputTokens?: number,
+): Promise<Checked> {
   const model = deps.models.language(checker.cfg, checker.key);
-  const solved = await runStructured({ model, cfg: checker.cfg, system: SOLVER_SYSTEM, prompt: buildSolverPrompt(item.statement), schema: SolverOutputSchema });
+  const solved = await runStructured({ model, cfg: checker.cfg, system: SOLVER_SYSTEM, prompt: buildSolverPrompt(item.statement), schema: SolverOutputSchema, maxOutputTokens });
   if (solved.kind === "failed") return { verdict: "error", failure: solved };
   if (solved.kind !== "object") return { verdict: "malformed", solve: solved.usage };
   const compared = await runStructured({
@@ -159,6 +166,7 @@ export async function checkStatement(deps: Deps, checker: { cfg: RoleConfig; key
     system: COMPARER_SYSTEM,
     prompt: buildComparerPrompt({ statement: item.statement, steps: item.steps, finalAnswer: item.finalAnswer, solverAnswer: solved.value.final_answer }),
     schema: ComparerOutputSchema,
+    maxOutputTokens,
   });
   if (compared.kind === "failed") return { verdict: "error", solve: solved.usage, failure: compared };
   if (compared.kind !== "object") return { verdict: "malformed", solve: solved.usage, compare: compared.usage };
@@ -166,6 +174,26 @@ export async function checkStatement(deps: Deps, checker: { cfg: RoleConfig; key
   const verdict: Verdict = !equivalent ? "disagree" : !single_answer ? "not_single" : first_wrong_step !== null ? "wrong_step" : "agree";
   return { verdict, flags: compared.value, solve: solved.usage, compare: compared.usage };
 }
+
+// ---------------------------------------------------------------- free codes: the spending meter
+
+// Every model call below is made through paidCall (lib/free-spend.ts) so a free code is metered like on watch, ask and consult: the worst case of
+// ALL the calls an action can make is reserved first (and refused with 403 free_tutoring_full when it would pass the month's ceiling), each call
+// is capped at FREE_MAX_OUTPUT_TOKENS, and afterwards the calls that really ran are counted at their estimated cost (a call that failed keeps its
+// whole reserve; a call that never happened gives its share back). For any other code none of this runs.
+const freeCapOf = (opened: GateOpen, env: Deps["env"]): number | undefined => (opened.student.origin === "free" ? maxOutputTokensOf(env) : undefined);
+// What one text call can cost at most (both attempts of the SDK). Undefined when the model has no price.
+const perCall = (model: string, opened: GateOpen, env: Deps["env"]): Reserve | undefined => textReserve(model, opened.now, maxOutputTokensOf(env));
+const callsReserve = (per: Reserve | undefined, calls: number): Reserve | undefined => (per ? { total: per.total * calls, perAttempt: per.perAttempt * calls } : undefined);
+const sumCounted = (parts: Counted[]): Counted => parts.reduce(addCounted, notCalled);
+const usedOrFailed = (usage: UsageReport | undefined, failure: ModelFailure | undefined, per: Reserve): Counted =>
+  usage ? countModelResult({ kind: "object", usage }, per) : failure ? countModelResult(failure, per) : notCalled;
+// checkStatement ran the blind solver, then the comparer. A call that left a usage ran; the failure belongs to the first call that has none.
+const countChecked = (c: Checked, per: Reserve): Counted =>
+  sumCounted([usedOrFailed(c.solve, c.failure, per), usedOrFailed(c.compare, c.solve ? c.failure : undefined, per)]);
+// checkCorrection ran diagnose, then (only after a slip was found and the pointing was usable) the check.
+const countCorrected = (c: CorrectChecked, per: Reserve): Counted =>
+  sumCounted([usedOrFailed(c.diagnose, c.failure, per), usedOrFailed(c.check, c.diagnose ? c.failure : undefined, per)]);
 
 // ---------------------------------------------------------------- the handler
 
@@ -212,13 +240,23 @@ async function explain(ctx: RequestCtx, deps: Deps, opened: GateOpen, course: Co
   if (!picked.ok) return ctx.fail(picked.status, picked.error, picked.reason, picked.error);
   ctx.note({ level: picked.cfg.level, provider: picked.cfg.provider, model: picked.cfg.model, ...(picked.cfg.effort ? { effort: picked.cfg.effort } : {}) });
 
-  const out = await runStructured({
-    model: deps.models.language(picked.cfg, picked.key),
-    cfg: picked.cfg,
-    system: explainSystem(course),
-    prompt: buildExplainPrompt(req.concept.trim()),
-    schema: ExplainOutputSchema,
+  const cap = freeCapOf(opened, deps.env);
+  const paid = await paidCall(ctx, deps.env, opened, {
+    kind: "teach_explain",
+    reserve: () => perCall(picked.cfg.model, opened, deps.env),
+    run: () =>
+      runStructured({
+        model: deps.models.language(picked.cfg, picked.key),
+        cfg: picked.cfg,
+        system: explainSystem(course),
+        prompt: buildExplainPrompt(req.concept.trim()),
+        schema: ExplainOutputSchema,
+        maxOutputTokens: cap,
+      }),
+    count: countModelResult,
   });
+  if (!paid.ok) return refuse(ctx, paid.refusal);
+  const out = paid.value;
   if (out.kind === "failed") return failModel(ctx, out);
   ctx.note({ ...prefixed("gen_", out.usage), est_cost_usd: out.usage.est_cost_usd });
   if (out.kind !== "object") return unusable(ctx, out);
@@ -273,6 +311,10 @@ async function followup(ctx: RequestCtx, deps: Deps, opened: GateOpen, course: C
     ctx.note({ audio_bytes: audio.length });
     if (audio.length === 0) return ctx.fail(422, "invalid_audio", "audio_empty", "invalid_audio:audio_empty");
     if (audio.length > MAX_AUDIO_BYTES) return ctx.fail(422, "invalid_audio", "audio_over_2_5_MB", "invalid_audio:audio_over_2_5_MB");
+    // The same bound as /api/ask: a free code's spoken question may be at most 300 KB, which bounds what speech-to-text can cost.
+    if (opened.student.origin === "free" && audio.length > FREE_MAX_AUDIO_BYTES) {
+      return ctx.fail(422, "invalid_audio", "audio_over_300_KB_for_free_code", "invalid_audio:audio_over_300_KB_for_free_code");
+    }
   }
 
   await meterActivity(ctx, opened, "question");
@@ -286,27 +328,55 @@ async function followup(ctx: RequestCtx, deps: Deps, opened: GateOpen, course: C
   if (!picked.ok) return ctx.fail(picked.status, picked.error, picked.reason, picked.error);
   ctx.note({ level: picked.cfg.level, provider: picked.cfg.provider, model: picked.cfg.model, ...(picked.cfg.effort ? { effort: picked.cfg.effort } : {}) });
 
-  let question = (req.question ?? "").trim();
-  let transcript: string | null = null;
-  if (audio) {
-    const sttCfg = opened.configs.stt!;
-    ctx.note({ stt_model: sttCfg.model });
-    const heard = await runTranscription({ model: deps.models.transcription(sttCfg, opened.keys.stt!), audio });
-    if (heard.kind === "failed") return ctx.fail(heard.status, heard.error, `stt_${heard.label}`, `${heard.error}:stt_${heard.label}`);
-    if (!heard.text) return done("", EMPTY_TRANSCRIPT_ANSWER, picked.cfg.model, "empty_transcript");
-    question = heard.text;
-    transcript = heard.text;
-  } else {
-    ctx.note({ question_chars: question.length });
-  }
+  const typedQuestion = (req.question ?? "").trim();
+  const sttCfg = audio ? opened.configs.stt! : undefined;
+  if (sttCfg) ctx.note({ stt_model: sttCfg.model });
+  else ctx.note({ question_chars: typedQuestion.length });
 
-  const out = await runStructured({
-    model: deps.models.language(picked.cfg, picked.key),
-    cfg: picked.cfg,
-    system: followupSystem(course),
-    prompt: buildFollowupPrompt({ concept: req.concept.trim(), lessonText: req.lesson_text, recent: req.recent, question, practice: practiceProblem, attempted: req.attempted }),
-    schema: FollowupOutputSchema,
+  // Speech to text (a spoken question only), then the answer, as one metered unit for a free code. The answer step is skipped (and its share
+  // given back) when nothing was heard.
+  const cap = freeCapOf(opened, deps.env);
+  type Heard = Awaited<ReturnType<typeof runTranscription>>;
+  const reserves = () => ({
+    text: perCall(picked.cfg.model, opened, deps.env),
+    stt: sttCfg && audio ? sttReserve(sttCfg.model, audio.length) : undefined,
   });
+  const paid = await paidCall<{ heard?: Heard; out?: StructuredResult<z.infer<typeof FollowupOutputSchema>> | ModelFailure }>(ctx, deps.env, opened, {
+    kind: "teach_followup",
+    reserve: () => {
+      const { text, stt } = reserves();
+      if (!text || (sttCfg && !stt)) return undefined;
+      return stt ? addReserve(stt, text) : text;
+    },
+    run: async () => {
+      let question = typedQuestion;
+      let heard: Heard | undefined;
+      if (audio && sttCfg) {
+        heard = await runTranscription({ model: deps.models.transcription(sttCfg, opened.keys.stt!), audio });
+        if (heard.kind === "failed" || !heard.text) return { heard };
+        question = heard.text;
+      }
+      const out = await runStructured({
+        model: deps.models.language(picked.cfg, picked.key),
+        cfg: picked.cfg,
+        system: followupSystem(course),
+        prompt: buildFollowupPrompt({ concept: req.concept.trim(), lessonText: req.lesson_text, recent: req.recent, question, practice: practiceProblem, attempted: req.attempted }),
+        schema: FollowupOutputSchema,
+        maxOutputTokens: cap,
+      });
+      return { heard, out };
+    },
+    count: ({ heard, out }) => {
+      const { text, stt } = reserves();
+      const speech = heard && sttCfg && stt ? countTranscription(heard, sttCfg.model, stt) : notCalled;
+      return addCounted(speech, out && text ? countModelResult(out, text) : notCalled);
+    },
+  });
+  if (!paid.ok) return refuse(ctx, paid.refusal);
+  const { heard, out } = paid.value;
+  if (heard?.kind === "failed") return ctx.fail(heard.status, heard.error, `stt_${heard.label}`, `${heard.error}:stt_${heard.label}`);
+  const transcript: string | null = heard ? heard.text : null;
+  if (!out) return done("", EMPTY_TRANSCRIPT_ANSWER, picked.cfg.model, "empty_transcript");
   if (out.kind === "failed") return failModel(ctx, out);
   ctx.note({ ...prefixed("gen_", out.usage), est_cost_usd: out.usage.est_cost_usd });
   if (out.kind !== "object") return unusable(ctx, out);
@@ -357,37 +427,60 @@ async function practice(ctx: RequestCtx, deps: Deps, opened: GateOpen, course: C
   });
 
   const example: Example | undefined = req.example;
-  // The example is checked while the practice problem is written: the two share no input.
-  const exampleCheck: Promise<Checked> = example
-    ? checkStatement(deps, checker, { statement: example.prompt_plain, steps: example.steps, finalAnswer: example.final_answer })
-    : Promise.resolve<Checked>({ verdict: "no_example" });
-  const generated = await runStructured({
-    model: deps.models.language(generator.cfg, generator.key),
-    cfg: generator.cfg,
-    system: practiceSystem(course),
-    prompt: buildPracticePrompt({ concept: req.concept.trim(), lessonText: req.lesson_text, example }),
-    schema: PracticeOutputSchema,
+  const cap = freeCapOf(opened, deps.env);
+  type Practice = z.infer<typeof PracticeOutputSchema>;
+  type Practiced = {
+    generated: StructuredResult<Practice> | ModelFailure;
+    exampleChecked: Checked;
+    made?: { problem: Practice; practiceChecked: Checked };
+  };
+  // Up to five calls: the practice problem (teach level), then the blind solver and the comparer for the example (when one came) and for the problem.
+  const paid = await paidCall<Practiced>(ctx, deps.env, opened, {
+    kind: "teach_practice",
+    reserve: () => {
+      const writing = perCall(generator.cfg.model, opened, deps.env);
+      const checking = callsReserve(perCall(checker.cfg.model, opened, deps.env), (example ? 2 : 0) + 2);
+      return writing && checking ? addReserve(writing, checking) : undefined;
+    },
+    run: async () => {
+      // The example is checked while the practice problem is written: the two share no input.
+      const exampleCheck: Promise<Checked> = example
+        ? checkStatement(deps, checker, { statement: example.prompt_plain, steps: example.steps, finalAnswer: example.final_answer }, cap)
+        : Promise.resolve<Checked>({ verdict: "no_example" });
+      const generated = await runStructured({
+        model: deps.models.language(generator.cfg, generator.key),
+        cfg: generator.cfg,
+        system: practiceSystem(course),
+        prompt: buildPracticePrompt({ concept: req.concept.trim(), lessonText: req.lesson_text, example }),
+        schema: PracticeOutputSchema,
+        maxOutputTokens: cap,
+      });
+      if (generated.kind !== "object") return { generated, exampleChecked: await exampleCheck };
+      // The answer is kept without a closing full stop, so the checks and the guards read the same string the page shows.
+      const problem = { ...generated.value, final_answer: stripSentenceEnd(generated.value.final_answer) };
+      const usable = problem.prompt_plain.trim() && problem.final_answer.trim() && problem.steps.length >= 2 && problem.steps.every((s) => s.trim());
+      const sameAsExample = example !== undefined && cleanProblemText(problem.prompt_plain) === cleanProblemText(example.prompt_plain);
+      const practiceCheck: Promise<Checked> = !usable
+        ? Promise.resolve<Checked>({ verdict: "malformed" })
+        : sameAsExample
+          ? Promise.resolve<Checked>({ verdict: "same_as_example" })
+          : checkStatement(deps, checker, { statement: problem.prompt_plain, steps: problem.steps, finalAnswer: problem.final_answer }, cap);
+      const [exampleChecked, practiceChecked] = await Promise.all([exampleCheck, practiceCheck]);
+      return { generated, exampleChecked, made: { problem, practiceChecked } };
+    },
+    count: ({ generated, exampleChecked, made }) => {
+      const writing = perCall(generator.cfg.model, opened, deps.env)!;
+      const checking = perCall(checker.cfg.model, opened, deps.env)!;
+      return sumCounted([countModelResult(generated, writing), countChecked(exampleChecked, checking), made ? countChecked(made.practiceChecked, checking) : notCalled]);
+    },
   });
-  if (generated.kind === "failed") {
-    await exampleCheck;
-    return failModel(ctx, generated);
-  }
+  if (!paid.ok) return refuse(ctx, paid.refusal);
+  const { generated, exampleChecked, made } = paid.value;
+  if (generated.kind === "failed") return failModel(ctx, generated);
   ctx.note(prefixed("gen_", generated.usage));
-  if (generated.kind !== "object") {
-    await exampleCheck;
-    return unusable(ctx, generated);
-  }
-  // The answer is kept without a closing full stop, so the checks and the guards read the same string the page shows.
-  const problem = { ...generated.value, final_answer: stripSentenceEnd(generated.value.final_answer) };
-  const usable = problem.prompt_plain.trim() && problem.final_answer.trim() && problem.steps.length >= 2 && problem.steps.every((s) => s.trim());
-  const sameAsExample = example !== undefined && cleanProblemText(problem.prompt_plain) === cleanProblemText(example.prompt_plain);
-
-  const practiceCheck: Promise<Checked> = !usable
-    ? Promise.resolve<Checked>({ verdict: "malformed" })
-    : sameAsExample
-      ? Promise.resolve<Checked>({ verdict: "same_as_example" })
-      : checkStatement(deps, checker, { statement: problem.prompt_plain, steps: problem.steps, finalAnswer: problem.final_answer });
-  const [exampleChecked, practiceChecked] = await Promise.all([exampleCheck, practiceCheck]);
+  if (generated.kind !== "object") return unusable(ctx, generated);
+  if (!made) return ctx.fail(502, "teach_unusable", "practice_not_made", "teach_unusable");
+  const { problem, practiceChecked } = made;
 
   ctx.note({
     ...prefixed("example_solve_", exampleChecked.solve),
@@ -456,22 +549,42 @@ async function solve(ctx: RequestCtx, deps: Deps, opened: GateOpen, course: Cour
   if (!picked.ok) return ctx.fail(picked.status, picked.error, picked.reason, picked.error);
   ctx.note({ level: picked.cfg.level, provider: picked.cfg.provider, model: picked.cfg.model, ...(picked.cfg.effort ? { effort: picked.cfg.effort } : {}) });
 
-  const generated = await runStructured({
-    model: deps.models.language(picked.cfg, picked.key),
-    cfg: picked.cfg,
-    system: solveSystem(courseOf(problem) ?? course),
-    prompt: buildSolvePrompt(problem.prompt_plain),
-    schema: SolveOutputSchema,
+  const cap = freeCapOf(opened, deps.env);
+  type Written = z.infer<typeof SolveOutputSchema>;
+  type Solved = { generated: StructuredResult<Written> | ModelFailure; solution?: { steps: string[]; final_answer: string }; checked?: Checked };
+  // Up to three calls on the advanced model: the solution, then the blind solver and the comparer.
+  const paid = await paidCall<Solved>(ctx, deps.env, opened, {
+    kind: "teach_solve",
+    reserve: () => callsReserve(perCall(picked.cfg.model, opened, deps.env), 3),
+    run: async () => {
+      const generated = await runStructured({
+        model: deps.models.language(picked.cfg, picked.key),
+        cfg: picked.cfg,
+        system: solveSystem(courseOf(problem) ?? course),
+        prompt: buildSolvePrompt(problem.prompt_plain),
+        schema: SolveOutputSchema,
+        maxOutputTokens: cap,
+      });
+      if (generated.kind !== "object") return { generated };
+      const solution = { steps: generated.value.steps.map((s) => s.trim()), final_answer: stripSentenceEnd(generated.value.final_answer) };
+      const usable = solution.steps.length >= 1 && solution.steps.every((s) => s) && solution.final_answer.trim();
+      const checked: Checked = usable
+        ? await checkStatement(deps, picked, { statement: problem.prompt_plain, steps: solution.steps, finalAnswer: solution.final_answer }, cap)
+        : { verdict: "malformed" };
+      return { generated, solution, checked };
+    },
+    count: ({ generated, checked }) => {
+      const per = perCall(picked.cfg.model, opened, deps.env)!;
+      return addCounted(countModelResult(generated, per), checked ? countChecked(checked, per) : notCalled);
+    },
   });
+  if (!paid.ok) return refuse(ctx, paid.refusal);
+  const { generated, solution, checked } = paid.value;
   if (generated.kind === "failed") return failModel(ctx, generated);
   ctx.note(prefixed("gen_", generated.usage));
   if (generated.kind !== "object") return unusable(ctx, generated);
+  if (!solution || !checked) return ctx.fail(502, "teach_unusable", "solution_not_made", "teach_unusable");
 
-  const solution = { steps: generated.value.steps.map((s) => s.trim()), final_answer: stripSentenceEnd(generated.value.final_answer) };
-  const usable = solution.steps.length >= 1 && solution.steps.every((s) => s) && solution.final_answer.trim();
-  const checked: Checked = usable
-    ? await checkStatement(deps, picked, { statement: problem.prompt_plain, steps: solution.steps, finalAnswer: solution.final_answer })
-    : { verdict: "malformed" };
   ctx.note({
     ...prefixed("check_solve_", checked.solve),
     ...prefixed("check_compare_", checked.compare),
@@ -523,7 +636,16 @@ async function correct(ctx: RequestCtx, deps: Deps, opened: GateOpen, req: Of<"c
   if (!picked.ok) return ctx.fail(picked.status, picked.error, picked.reason, picked.error);
   ctx.note({ level: picked.cfg.level, provider: picked.cfg.provider, model: picked.cfg.model, ...(picked.cfg.effort ? { effort: picked.cfg.effort } : {}) });
 
-  const checked = await checkCorrection(deps, picked, { problem, image: image.image, flaggedLine: req.flagged_line, tags: req.tags });
+  const cap = freeCapOf(opened, deps.env);
+  // Up to two calls on the advanced model: the diagnosis, then (only when a slip was found and the pointing was usable) the check.
+  const paid = await paidCall(ctx, deps.env, opened, {
+    kind: "teach_correct",
+    reserve: () => callsReserve(perCall(picked.cfg.model, opened, deps.env), 2),
+    run: () => checkCorrection(deps, picked, { problem, image: image.image, flaggedLine: req.flagged_line, tags: req.tags, maxOutputTokens: cap }),
+    count: (result) => countCorrected(result, perCall(picked.cfg.model, opened, deps.env)!),
+  });
+  if (!paid.ok) return refuse(ctx, paid.refusal);
+  const checked = paid.value;
   ctx.note({
     ...prefixed("diagnose_", checked.diagnose),
     ...prefixed("check_", checked.check),

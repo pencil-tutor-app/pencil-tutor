@@ -59,7 +59,7 @@ const sameText = (a: string, b: string): boolean => a.replace(/\s+/g, " ").trim(
 export async function checkCorrection(
   deps: Deps,
   checker: { cfg: RoleConfig; key: string },
-  item: { problem: Problem; image: ImageInfo; flaggedLine: number; tags: CorrectTag[] },
+  item: { problem: Problem; image: ImageInfo; flaggedLine: number; tags: CorrectTag[]; maxOutputTokens?: number },
 ): Promise<CorrectChecked> {
   const model = deps.models.language(checker.cfg, checker.key);
   const diagnosed = await runStructuredWithImage({
@@ -69,6 +69,7 @@ export async function checkCorrection(
     prompt: buildDiagnosePrompt({ problem: item.problem, flaggedLine: item.flaggedLine, tags: item.tags }),
     image: item.image,
     schema: DiagnoseOutputSchema,
+    maxOutputTokens: item.maxOutputTokens,
   });
   if (diagnosed.kind === "failed") return { verdict: "error", correction: null, failure: diagnosed };
   // An answer that does not parse, or breaks a length limit, is not a correction: nothing is cut.
@@ -99,6 +100,7 @@ export async function checkCorrection(
     }),
     image: item.image,
     schema: CheckOutputSchema,
+    maxOutputTokens: item.maxOutputTokens,
   });
   if (checked.kind === "failed") return { ...base, verdict: "error", correction: null, failure: checked };
   if (checked.kind !== "object") return { ...base, verdict: "check_malformed", correction: null, check: checked.usage };

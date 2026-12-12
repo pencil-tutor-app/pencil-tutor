@@ -21,12 +21,15 @@ export async function runStructured<S extends z.ZodType>(args: {
   system: string;
   prompt: string;
   schema: S;
+  // Set for a free code only: the most the model may generate, reasoning included. It makes the cost of the call bounded.
+  maxOutputTokens?: number;
 }): Promise<StructuredResult<z.infer<S>> | ModelFailure> {
   const startedAt = Date.now();
   try {
     const result = await generateText({
       model: args.model,
       providerOptions: providerOptionsFor(args.cfg),
+      maxOutputTokens: args.maxOutputTokens,
       system: args.system,
       prompt: args.prompt,
       output: Output.object({ schema: args.schema }),
@@ -53,12 +56,15 @@ export async function runStructuredWithImage<S extends z.ZodType>(args: {
   prompt: string;
   image: ImageInfo;
   schema: S;
+  // Set for a free code only (see runStructured).
+  maxOutputTokens?: number;
 }): Promise<StructuredResult<z.infer<S>> | ModelFailure> {
   const startedAt = Date.now();
   try {
     const result = await generateText({
       model: args.model,
       providerOptions: providerOptionsFor(args.cfg),
+      maxOutputTokens: args.maxOutputTokens,
       system: args.system,
       messages: [
         {

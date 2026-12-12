@@ -221,7 +221,7 @@ a heartbeat (`POST /api/heartbeat`, every 30 seconds, sent by the app only while
 it has not reported yet). A heartbeat is not activity by itself: it carries `seconds_since_activity`, how long ago the student's
 last real ink or live talk was, and the server charges the gap from that moment. A student who opens a problem and leaves the iPad
 on the table accrues about nothing. The month is the calendar month in America/Vancouver and resets on the 1st. At 80% used, the
-tutor says how much is left (once a month); at 100% the tutor says the month's hours are used up and to ask Edward for more,
+tutor says how much is left (once a month); at 100% the tutor says the month's hours are used up and start fresh on the 1st,
 watching and asking stop (the server refuses with `hours_used_up`), and drawing still works. The app always shows the minutes
 left. A top-up adds time to the current month only.
 
@@ -588,6 +588,27 @@ Three faults the self-driving handwriting replay found (`docs/evals/2026-11-15-h
 - **A spoken request reaches it through `/api/consult`**: the voice delegates when the student has no idea or asks to be shown; the page reader answers exactly `SHOW_ME` only to an app that sends `show_me_ok`, so an older app never gets an empty answer. A blank page still reaches the page reader. The voice says nothing while the solution loads and answers the delegation once, after the steps are on screen.
 - **Voice wording (same change).** The voice never says "page watcher" or "page reader": it looks itself ("let me look"). Plain words first, the maths term once after. It does not read the page back unless asked or it matters (two turns of 273 and 217 characters did, which is the 14 to 16 s the 2026-11-28 session log seemed to show; the log marks a turn's end, not its start). A "Check my work" on a page that has not changed since the last look no longer says "Looks good so far. Keep going."; it says "Nothing new since I last looked. Want me to show you how?".
 - **Build.** CI also builds an unsigned iphoneos Debug app and uploads it (`PencilTutor-iphoneos-Debug-unsigned`); the Mac only re-signs it with the free Apple ID's identity and installs it (`docs/how-to-run.md`). Real-model check of the hard cases: `docs/evals/2026-11-28-show-me-eval.md`. Voice acceptance stays pending until a real session records speech, the consult `show_me`, the panel and the spoken walkthrough.
+
+### Amendment 21 (2026-11-19): the app is free; "Start free" makes a code on the spot, behind an address limit and a monthly spending ceiling
+
+Owner decision. This amends amendment 13's "one code per student, made by Edward": a code still is the only credential and still carries the
+meter, the 8-hour cap and the notices, but there are now two origins (`students.origin`): `admin` (made with `scripts/codes`, unchanged) and
+`free` (the app asked for it). The full plan, the two Astra reviews and every number are in `docs/free-launch-plan.md`; the server side is in
+`server/README.md`, "Free codes". In short:
+
+- **Start free.** `POST /api/free-code` (no auth) makes a free code: 8 hours a month, live voice off (a free code never gets live voice, because
+  it is billed by the minute and the server cannot see the minutes). The code screen's "Start free" button stores it in the Keychain exactly like
+  a typed code. Migration `005_free_codes.sql` (additive) adds `students.origin` and two tables.
+- **Abuse guard, phase 1.** At most 3 free codes per network address per rolling 24 hours, counted on a keyed hash of the address (`FREE_CODE_IP_SALT`;
+  no salt, no free codes). **App Attest is phase 2**, after the paid Apple Developer account, and is not built: only a marked seam
+  (`APP_ATTEST_SEAM`, `server/lib/free-code.ts`) and the note at the end of the plan.
+- **Spending ceiling.** US$50 a Vancouver month for all free codes together (`FREE_MONTHLY_CEILING_USD`), kept as one stored estimate. Each
+  paid call for a free code reserves its worst case atomically, runs, then settles to its estimated cost; at the ceiling the server refuses new free
+  codes and every paid call for a free code with `403 free_tutoring_full`, and the app says "Free tutoring is full this month, it comes back on the
+  1st." Hand-made codes are never checked. ElevenLabs counts as 0 dollars (flat plan) but its characters are recorded: the shared 157,028-credit
+  pool is not protected by a dollar ceiling, and that is an open decision for Edward. The estimate is not the provider's invoice; the only hard cap is
+  the provider's own spend limit.
+- **Privacy.** A keyed hash of a network address is now stored for up to 2 days (and longer while nobody asks for free codes); `docs/privacy-policy.md` says so.
 
 ## Risks
 - Model judgment on real handwriting is unmeasured; the synthetic set is a
