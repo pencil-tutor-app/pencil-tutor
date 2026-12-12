@@ -1,0 +1,158 @@
+name: testflight
+
+# Archives the iPad app (Release) and checks the bundle for what App Store Connect rejects. With the four App Store Connect
+# secrets set (docs/testflight.md), a run by hand also signs it and uploads it to TestFlight. Nothing here runs on a laptop.
+#
+# Without the secrets (or on a pull request) it is a dry run: an unsigned archive plus ios/Scripts/check_app_bundle.py, which
+# proves everything up to signing. Signing is Xcode's automatic (cloud) signing with the App Store Connect API key
+# (-allowProvisioningUpdates), so there are no certificates or profiles to store here.
+#
+# Build number: run_number * 10 + run_attempt, so every run and every re-run uploads a higher number than the one before.
+# Start an upload:  gh workflow run testflight.yml --ref main
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: "Sign and upload to TestFlight (needs the four secrets). Off: archive and checks only."
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - "ios/project.yml"
+      - "ios/Config/**"
+      - "ios/PencilTutor/Assets.xcassets/**"
+      - "ios/PencilTutor/PrivacyInfo.xcprivacy"
+      - "ios/Scripts/check_app_bundle.py"
+      - ".github/workflows/testflight.yml"
+
+concurrency:
+  group: testflight-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: macos-26
+    timeout-minutes: 50
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      PROJECT: ios/PencilTutor.xcodeproj
+      SCHEME: PencilTutor
+      APP_BUNDLE_ID: ${{ vars.APP_BUNDLE_ID || 'com.edwardtran.penciltutor' }}
+      ARCHIVE: ${{ github.workspace }}/ios/artifacts/PencilTutor.xcarchive
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decide dry run or upload
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WANTS_UPLOAD: ${{ github.event_name == 'workflow_dispatch' && inputs.upload }}
+        run: |
+          BUILD_NUMBER=$(( ${{ github.run_number }} * 10 + ${{ github.run_attempt }} ))
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          missing=""
+          [ -n "$ASC_KEY_P8" ] || missing="$missing ASC_KEY_P8"
+          [ -n "$ASC_KEY_ID" ] || missing="$missing ASC_KEY_ID"
+          [ -n "$ASC_ISSUER_ID" ] || missing="$missing ASC_ISSUER_ID"
+          [ -n "$APPLE_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID"
+          if [ "$WANTS_UPLOAD" = "true" ] && [ -z "$missing" ]; then
+            echo "MODE=upload" >> "$GITHUB_ENV"
+            echo "mode: upload, build $BUILD_NUMBER, bundle id $APP_BUNDLE_ID"
+          elif [ "$WANTS_UPLOAD" = "true" ]; then
+            echo "::error::upload asked for but secrets are missing:$missing (docs/testflight.md, step 4)"
+            exit 1
+          else
+            echo "MODE=dry" >> "$GITHUB_ENV"
+            echo "mode: dry run (unsigned archive and bundle checks), build $BUILD_NUMBER, bundle id $APP_BUNDLE_ID; secrets missing:${missing:- none}"
+          fi
+
+      - name: Install xcodegen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Write the App Store Connect key
+        if: env.MODE == 'upload'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          KEY_PATH="$RUNNER_TEMP/asc/AuthKey.p8"
+          mkdir -p "$(dirname "$KEY_PATH")"
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          echo "KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+          echo "key written: $(wc -c < "$KEY_PATH" | tr -d ' ') bytes"
+
+      - name: Archive (Release)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          mkdir -p ios/artifacts/logs
+          if [ "$MODE" = "upload" ]; then
+            set -- -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
+              -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+              DEVELOPMENT_TEAM="$APPLE_TEAM_ID"
+          else
+            set -- CODE_SIGNING_ALLOWED=NO
+          fi
+          if ! xcodebuild archive \
+              -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+              -destination "generic/platform=iOS" -archivePath "$ARCHIVE" -derivedDataPath ios/build \
+              APP_BUNDLE_ID="$APP_BUNDLE_ID" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" "$@" \
+              > ios/artifacts/logs/archive.log 2>&1; then
+            echo "ARCHIVE FAILED. Errors:"
+            grep -E "error:|\*\* ARCHIVE" ios/artifacts/logs/archive.log | head -n 60 || true
+            echo "--- last 80 lines ---"
+            tail -n 80 ios/artifacts/logs/archive.log
+            exit 1
+          fi
+          echo "archive ok: $(du -sh "$ARCHIVE" | cut -f1)"
+
+      - name: Check the app bundle
+        run: python3 ios/Scripts/check_app_bundle.py "$ARCHIVE/Products/Applications/PencilTutor.app" "$BUILD_NUMBER"
+
+      - name: Sign and upload to TestFlight
+        if: env.MODE == 'upload'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          OPTIONS="$RUNNER_TEMP/ExportOptions.plist"
+          cp ios/Config/ExportOptions-TestFlight.plist "$OPTIONS"
+          plutil -replace teamID -string "$APPLE_TEAM_ID" "$OPTIONS"
+          if ! xcodebuild -exportArchive \
+              -archivePath "$ARCHIVE" -exportOptionsPlist "$OPTIONS" -exportPath "$RUNNER_TEMP/export" \
+              -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
+              -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+              > ios/artifacts/logs/upload.log 2>&1; then
+            echo "UPLOAD FAILED. Errors:"
+            grep -iE "error|failed|ITMS-" ios/artifacts/logs/upload.log | head -n 60 || true
+            echo "--- last 80 lines ---"
+            tail -n 80 ios/artifacts/logs/upload.log
+            exit 1
+          fi
+          grep -iE "upload|EXPORT SUCCEEDED" ios/artifacts/logs/upload.log | tail -n 5
+          echo "uploaded build $BUILD_NUMBER of $APP_BUNDLE_ID; App Store Connect processes it for about 5 to 30 minutes before it shows in TestFlight"
+
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testflight-logs
+          path: ios/artifacts/logs
+          if-no-files-found: warn

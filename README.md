@@ -40,6 +40,10 @@ Every launch writes `session-*.jsonl` in the app's Documents folder: looks, line
 
 `ios.yml` runs on GitHub's `macos-26` image with Xcode 26.6 (SDK iOS 26.5) on an iPad simulator. The repo is public, so GitHub-hosted runners, macOS included, cost nothing (2026-11-28; it used Blacksmith's M4 runner before, where a Mac minute counted as 20 of the 3,000 free minutes). It runs on pull requests that change `ios/`, `shared/` or the workflow, and by hand: `gh workflow run ios.yml --ref <branch>`. Merge to main only after a green run on that exact commit. While fixing a failure, run only that one test locally, never the whole suite. `server.yml` stays on GitHub's free Linux minutes. Steps: generate the project, build, unit tests, UI tests, export the UI test screenshots as PNG files. Artifacts: `ios-screenshots` (PNGs) and `ios-results-and-logs` (xcresult bundles, build logs, the app's session log). CI uses `Secrets.example.xcconfig` as it is; the UI tests launch with `--scripted-client --any-input`, which swaps in a scripted tutor that mirrors the server's scripted mode (interrupt on line 2 of `u3-04`, wait on everything else).
 
+## TestFlight and the App Store
+
+Everything up to the paid Apple account is ready: icon, privacy manifest, export compliance, version numbers and an upload workflow (`.github/workflows/testflight.yml`). Edward's remaining steps, from paying Apple to the app on an iPad: `docs/testflight.md`.
+
 ## Install on the iPad (free Apple ID)
 
 Needs: this Mac, the iPad on a cable, Xcode with the licence accepted.
