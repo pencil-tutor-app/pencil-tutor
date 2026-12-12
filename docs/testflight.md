@@ -8,7 +8,7 @@ pastes. Written 2026-12-12. Menu names in App Store Connect move; these are what
 
 | piece | where |
 |---|---|
-| App icon, 1024 px, no transparency (a page with a red tutor circle and a pencil). Redraw: `xcrun swift ios/Scripts/make_app_icon.swift <out.png>` | `ios/PencilTutor/Assets.xcassets/AppIcon.appiconset/` |
+| App icon, 1024 px, no transparency: the Smart Math owl hugging a pencil (two other options and how to swap: `docs/brand/app-icon-options/`) | `ios/PencilTutor/Assets.xcassets/AppIcon.appiconset/` |
 | Privacy manifest: no tracking; UserDefaults reason CA92.1; data collected = the student code (User ID), usage counts (Product Interaction) and opt-in memory notes (Other User Content), all linked, all for app functionality only | `ios/PencilTutor/PrivacyInfo.xcprivacy` |
 | Export compliance: `ITSAppUsesNonExemptEncryption = false` (only HTTPS and WebRTC's standard encryption), so App Store Connect does not ask on every build | `ios/project.yml` |
 | Version 1.0.0; the build number is set per CI run (`run_number * 10 + run_attempt`), so every upload is higher than the last | `ios/project.yml`, `.github/workflows/testflight.yml` |
@@ -29,7 +29,7 @@ seller. Apple verifies your identity; approval is often within a day or two but 
    **If it says the id is not available** (your free personal team used it for the cable installs), pick
    `com.edwardtran.penciltutor.app`, then: `gh variable set APP_BUNDLE_ID -R pencil-tutor-app/pencil-tutor --body com.edwardtran.penciltutor.app`
    and put `APP_BUNDLE_ID = com.edwardtran.penciltutor.app` in your local `ios/Config/Secrets.xcconfig`.
-2. appstoreconnect.apple.com, Apps, plus, **New App**: iOS, name "Pencil Tutor" (if taken, try "Pencil Tutor: Math"), language
+2. appstoreconnect.apple.com, Apps, plus, **New App**: iOS, name "Smart Tutor" (App Store names are unique; if taken, "Smart Tutor by Smart Math" or "Smart Tutor: Math Help". The Home Screen name stays "Smart Tutor" either way), language
    English (Canada), the bundle id from step 1, SKU `penciltutor-ios`, full access.
 
 ### 3. Create the API key (2 minutes)
