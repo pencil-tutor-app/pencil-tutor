@@ -60,6 +60,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
         PRODUCT_NAME: PencilTutor
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The application preset sets "1,2" on the target, which beats the project-level "2" above; iPad only must be said here.
+        TARGETED_DEVICE_FAMILY: "2"
     postBuildScripts:
       - name: Bundle problem prompts
         script: /usr/bin/python3 "$SRCROOT/Scripts/bundle_problems.py"
