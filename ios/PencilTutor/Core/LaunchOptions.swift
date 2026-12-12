@@ -95,6 +95,29 @@ enum LaunchOptions {
         #endif
     }
 
+    /// Every sound plays at volume 0: `--silent`, or any test run. On 2026-11-28 session unit tests spoke hints through a simulator,
+    /// which plays on the Mac's speakers, at night. Unlike `silent`, this does not skip the live voice, so live-voice unit tests
+    /// still exercise it (they use a fake transport and never open audio). XCTest sets XCTestConfigurationFilePath in the test host.
+    static var mutesSound: Bool {
+        #if DEBUG
+        return silent || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        #else
+        return false
+        #endif
+    }
+
+    /// How much faster than a person the tutor's pen runs: `--tutor-ink-speed <x>` in Debug builds, 8 in a scripted run (so a UI test does not
+    /// wait out every step), 1 otherwise. Release builds outside a scripted run always write at the real pace.
+    static var tutorInkSpeed: Double {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "--tutor-ink-speed"), arguments.indices.contains(index + 1), let speed = Double(arguments[index + 1]), speed > 0 {
+            return speed
+        }
+        #endif
+        return scriptedClient ? 8 : 1
+    }
+
     /// The small status line UI tests read. Only visible in scripted runs.
     static var showTestStatus: Bool { scriptedClient }
 }

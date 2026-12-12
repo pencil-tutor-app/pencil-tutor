@@ -10,12 +10,12 @@ Plan: `docs/plan.md` (the "Amendments after plan review" section wins over the s
 |---|---|
 | `ios/` | the iPad app. `project.yml` is the XcodeGen spec; there is no hand-written `.xcodeproj` |
 | `ios/PencilTutor/` | app source: `Core` (models, line grouping, look policy, log), `Net` (client behind a protocol), `Drawing` (canvas, snapshot), `Audio` (fallback speech and recorder), `Live` (the GPT-Live session: protocol, transcript, WebRTC transport, controller), `Session`, `Views` |
-| `ios/PencilTutorTests/` | unit tests: line grouping (fractions, crossed-out work, side calculation), look policy, stale responses, wire format, snapshot size and 2D region, page size and re-anchor, zoom-aware scroll-to-mark, tool rail choices, finger-tap gesture rules and Pencil rules |
+| `ios/PencilTutorTests/` | unit tests: line grouping (fractions, crossed-out work, side calculation), look policy, stale responses, wire format, snapshot size and 2D region, page size and re-anchor, zoom-aware scroll-to-mark, tool rail choices, finger-tap gesture rules and Pencil rules, the student's own problem and `problem_text`, "Learn something new" (lesson session, practice page, the attempted rule, teach wire), "Not a mistake" (stroke identity, suppression, voice take-back, overlay hit testing) |
 | `ios/PencilTutorUITests/` | simulator UI tests against the in-process scripted tutor; they attach the screenshots |
 | `ios/Config/` | `Secrets.example.xcconfig` (committed), `Secrets.xcconfig` (git-ignored, yours) |
 | `server/` | Vercel functions: `/api/watch`, `/api/ask`, `/api/speak`, `/api/consult`, `/api/live-session`, `/api/free-code`, `/api/health` |
 | `shared/problems.json` | the 12 curated problems. The build copies it into the app **without** `worked_solution` and `final_answer` (`ios/Scripts/bundle_problems.py`) |
-| `.github/workflows/ios.yml` | builds, runs unit tests and UI tests on a Blacksmith macOS runner (manual trigger only), uploads screenshots |
+| `.github/workflows/ios.yml` | builds, runs unit tests and UI tests on GitHub's free macOS runner (pull requests touching the app, or by hand), uploads screenshots |
 
 ## How the app decides when to look
 
@@ -24,13 +24,21 @@ Plan: `docs/plan.md` (the "Amendments after plan review" section wins over the s
 - One request in flight at a time. A response for an older drawing revision is discarded (and logged) unless the line it names is unchanged.
 - Line grouping (vertical overlap, stacked fractions as one line, crossed-out strokes stay in their line, far-right side calculations on their own line) is a **hypothesis**, unit tested but not yet checked against real handwriting.
 
+## Learn something new
+
+The second row of every course's list: the student names a concept, reads a short lesson (up to 4 steps and one worked example, set in type, in a panel that stays until closed), asks follow-ups by typing or tap to talk (the last 8 turns are remembered), then taps Your turn for a practice problem the server checked twice and sealed. The practice page is the normal watched page, with a Lesson button that reopens the panel. The tutor does not give the final answer until the student has written a finished line (geometry only: a line that is not crossed out and has stayed unchanged across one look). Details, the attempted rule and what is not verified: `docs/ipad-teach-mode.md`.
+
+## My own problem and "Not a mistake"
+
+The first row of every course's list is "My own problem": the student types a problem (1 to 500 characters), and the page opens with it as the problem card. Requests for it carry the typed text as `problem_text`; bank problems never do. Each hint callout has a 44 pt "Not a mistake" button. Tapping it takes the circle off, remembers that ink by its strokes (not by line number, so it holds after more looks, a line written above, or a page re-anchor), stops that hint being said, and the tutor does not circle the same ink again until the student really edits it. Details, the voice cases and what is not verified: `docs/ipad-own-problem-and-dispute.md`.
+
 ## Session log
 
-Every launch writes `session-*.jsonl` in the app's Documents folder: looks, line counts, decisions, latencies, discards and errors. Export it from the share button on the problem list. It never contains the access token, page images or audio.
+Every launch writes `session-*.jsonl` in the app's Documents folder: looks, line counts, decisions, latencies, discards and errors (and, for own problems and dismissals, `own_problem_started`, `mark_disputed`, `interrupt_suppressed_disputed`, `disputes_ended`, `hint_taken_back`: ids, counts and labels only). Export it from the share button on the problem list. It never contains the access token, page images or audio.
 
 ## CI
 
-`ios.yml` runs on Blacksmith's `blacksmith-6vcpu-macos-26` (Apple M4, same image as GitHub's `macos-26`) with Xcode 26.6 (SDK iOS 26.5) on an iPad simulator. It is manual only, to stay inside the free Mac minutes (Blacksmith gives 3,000 free minutes a month, and one Mac minute counts as 20, so about 150 Mac minutes). Run it once when a branch is ready to merge: `gh workflow run ios.yml --ref <branch>`. Merge to main only after a green run on that exact commit. While fixing a failure, run only that one test locally, never the whole suite. `server.yml` stays on GitHub's free Linux minutes. Steps: generate the project, build, unit tests, UI tests, export the UI test screenshots as PNG files. Artifacts: `ios-screenshots` (PNGs) and `ios-results-and-logs` (xcresult bundles, build logs, the app's session log). CI uses `Secrets.example.xcconfig` as it is; the UI tests launch with `--scripted-client --any-input`, which swaps in a scripted tutor that mirrors the server's scripted mode (interrupt on line 2 of `u3-04`, wait on everything else).
+`ios.yml` runs on GitHub's `macos-26` image with Xcode 26.6 (SDK iOS 26.5) on an iPad simulator. The repo is public, so GitHub-hosted runners, macOS included, cost nothing (2026-11-28; it used Blacksmith's M4 runner before, where a Mac minute counted as 20 of the 3,000 free minutes). It runs on pull requests that change `ios/`, `shared/` or the workflow, and by hand: `gh workflow run ios.yml --ref <branch>`. Merge to main only after a green run on that exact commit. While fixing a failure, run only that one test locally, never the whole suite. `server.yml` stays on GitHub's free Linux minutes. Steps: generate the project, build, unit tests, UI tests, export the UI test screenshots as PNG files. Artifacts: `ios-screenshots` (PNGs) and `ios-results-and-logs` (xcresult bundles, build logs, the app's session log). CI uses `Secrets.example.xcconfig` as it is; the UI tests launch with `--scripted-client --any-input`, which swaps in a scripted tutor that mirrors the server's scripted mode (interrupt on line 2 of `u3-04`, wait on everything else).
 
 ## Install on the iPad (free Apple ID)
 

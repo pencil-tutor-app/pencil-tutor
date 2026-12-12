@@ -116,7 +116,7 @@ final class LiveProtocolTests: XCTestCase {
     func testVerdictForACleanLookSaysNoProblem() {
         let text = LiveContext.verdict(lineCount: 3, flaggedLine: nil, hintWritten: nil)
         XCTAssertTrue(text.contains("3 lines"))
-        XCTAssertTrue(text.contains("saw no problem"))
+        XCTAssertTrue(text.contains("looks fine so far"))
     }
 
     func testVerdictForAFlaggedLineNamesTheLineAndTheNote() {
@@ -125,4 +125,92 @@ final class LiveProtocolTests: XCTestCase {
         XCTAssertTrue(text.contains("line 2"))
         XCTAssertTrue(text.contains("Check the signs here"))
     }
+
+    /// The voice spoke of "the page watcher" and "the page reader" to a student (session 844b4264, 2026-11-28). No line the app hands
+    /// it may name either, in any state.
+    func testNoContextLineEverNamesAWatcherOrAPageReader() {
+        let long = (1...12).map { _ in String(repeating: "x", count: 190) }
+        var lines = [
+            LiveContext.verdict(lineCount: 1, flaggedLine: nil, hintWritten: nil),
+            LiveContext.verdict(lineCount: 4, flaggedLine: nil, hintWritten: nil),
+            LiveContext.verdict(lineCount: 3, flaggedLine: 2, hintWritten: "Check the signs here"),
+            LiveContext.verdict(lineCount: 3, flaggedLine: 2, hintWritten: nil),
+            LiveContext.checkLooksGood, LiveContext.checkNothingNew,
+            LiveContext.notAMistake(line: 2), LiveContext.disputedNote(lines: [2]), LiveContext.disputedNote(lines: [1, 3]),
+            LiveContext.consultFailed(reason: "it took too long"),
+            LiveContext.practice(attempted: false), LiveContext.practice(attempted: true),
+            LiveContext.outOfDateNote,
+            LiveContext.showMeNotChecked, LiveContext.showMeFailed, LiveContext.showMeStillWriting, LiveContext.showMeAllWritten,
+            LiveContext.showMeNothingToContinue, LiveContext.showMeBaseVoiceStep(number: 1, isLast: false),
+            LiveContext.correctionStarting(hint: "Check the signs here"), LiveContext.correctionWritten(line: 2, explanation: "A sign changed."),
+            LiveContext.correctionNotChecked(hint: ""), LiveContext.correctionNoSlip
+        ]
+        lines += long.enumerated().map { LiveContext.showMeStep(number: $0.offset + 1, of: long.count + 1, text: $0.element, isAnswer: false, isLast: false) }
+        for line in lines {
+            XCTAssertFalse(line.lowercased().contains("watcher"), "names a watcher: \(line.prefix(80))")
+            XCTAssertFalse(line.lowercased().contains("page reader"), "names a page reader: \(line.prefix(80))")
+        }
+    }
+
+    func testAnUnchangedPageIsNeverToldLooksGood() {
+        XCTAssertNotEqual(LiveContext.checkNothingNew, LiveContext.checkLooksGood)
+        XCTAssertFalse(LiveContext.checkNothingNew.contains("Looks good"))
+        XCTAssertEqual(LiveContext.checkNothingNew, "Nothing new since I last looked. Want me to show you how?")
+    }
+
+    func testThePracticeLineKeepsTheNoAnswerRuleAndNamesTheWalkthroughException() {
+        let text = LiveContext.practice(attempted: false)
+        XCTAssertTrue(text.contains("Do not state the final answer"))
+        XCTAssertTrue(text.contains("a step of the worked solution is being written on the student's page, say what that step does"))
+    }
+
+    // MARK: - Show me how, written on the page: what the voice is given (one step at a time)
+
+    func testAStepLineNamesOnlyThatStepAndTellsTheVoiceNotToGetAhead() {
+        let text = LiveContext.showMeStep(number: 2, of: 8, text: "R_2 → R_2 - 2R_1: [1 1 1 | 6; 0 -3 -1 | -9]", isAnswer: false, isLast: false)
+        XCTAssertTrue(text.contains("Step 2 of 7"), "the answer is not a step: 7 steps and the answer make 8 lines")
+        XCTAssertTrue(text.contains("being written on the student's page now"))
+        XCTAssertTrue(text.contains("R_2 → R_2 - 2R_1"), "the step's own text is what it says")
+        XCTAssertTrue(text.contains("Do not mention any later step"))
+        XCTAssertTrue(text.contains("they say next, or tap Next"))
+        XCTAssertFalse(text.contains("similar problem"), "that is for the end")
+    }
+
+    func testTheAnswerLineAndTheLastLineOfferASimilarProblem() {
+        let answer = LiveContext.showMeStep(number: 8, of: 8, text: "(x, y, z) = (1, 2, 3)", isAnswer: true, isLast: true)
+        XCTAssertTrue(answer.hasPrefix("The answer is being written"))
+        XCTAssertTrue(answer.contains("offer a similar problem"))
+        XCTAssertFalse(answer.contains("tap Next"))
+    }
+
+    func testAStepLineStaysUnderTheClipForTheLongestStepTheServerAllows() {
+        let text = LiveContext.showMeStep(number: 1, of: 13, text: String(repeating: "x", count: 200), isAnswer: false, isLast: false)
+        XCTAssertLessThanOrEqual(text.count, LiveClientEvent.maxTextCharacters)
+    }
+
+    func testTheBaseVoiceSaysOneShortPlainLineAndReadsNoMaths() {
+        XCTAssertEqual(LiveContext.showMeBaseVoiceStep(number: 3, isLast: false), "Step 3 is on the page. Read along, then tap Next.")
+        XCTAssertTrue(LiveContext.showMeBaseVoiceStep(number: 8, isLast: true).contains("Try one like it"))
+    }
+
+    func testTheRefusalAndFailureLinesNeverSayAnythingWasWritten() {
+        for text in [LiveContext.showMeNotChecked, LiveContext.showMeFailed] {
+            XCTAssertFalse(text.contains("is being written"), text)
+        }
+        XCTAssertTrue(LiveContext.showMeNotChecked.contains("nothing was written on the student's page"))
+    }
+
+    func testTheCorrectionLinesNameTheSlipInWordsAndNeverClaimWhatWasNotDone() {
+        let done = LiveContext.correctionWritten(line: 3, explanation: "The sign changed when the three moved across.")
+        XCTAssertTrue(done.contains("line 3"))
+        XCTAssertTrue(done.contains("The sign changed when the three moved across."))
+        XCTAssertTrue(done.contains("without reading symbols out"))
+        let refused = LiveContext.correctionNotChecked(hint: "Check the signs here")
+        XCTAssertTrue(refused.contains("nothing was struck out or written"), "the refusal never says it pointed")
+        XCTAssertTrue(refused.contains("Check the signs here"))
+        XCTAssertTrue(LiveContext.correctionNoSlip.contains("cannot find a slip"))
+        XCTAssertTrue(LiveContext.showMeStillWriting.contains("still writing"))
+        XCTAssertTrue(LiveContext.showMeAllWritten.contains("similar problem"))
+    }
 }
+

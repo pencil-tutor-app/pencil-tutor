@@ -61,4 +61,57 @@ enum UISnapshot {
         }
     }
 }
+
+/// Debug builds only. Presses the Show me how buttons on whatever problem page is open, at set times after launch, so the flow can be
+/// checked on a real iPad with nobody tapping: `--qa-show-me "show@10,next@20,next@30,like@60"` (action, then seconds after launch).
+/// Actions: `show` (Show me how: writes the first step, or corrects the circled line when a circle is on the page), `next` (the Next
+/// button), `correct` (Show me how, but only when a circle is on the page), `check` (Check my work), `clear` (Clear tutor ink) and `like`
+/// (Try one like it). Each press is logged as `qa_show_me_pressed`, a press that could not be made as `qa_show_me_skipped` with the reason.
+@MainActor
+enum QAShowMe {
+    /// The page on screen now; set by the problem page when it appears, so a press after Try one like it reaches the new page.
+    static weak var current: TutorSession?
+
+    private static func requested() -> [(action: String, seconds: Double)] {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--qa-show-me"), arguments.indices.contains(index + 1) else { return [] }
+        return arguments[index + 1].split(separator: ",").compactMap { item in
+            let parts = item.split(separator: "@")
+            guard parts.count == 2, let seconds = Double(parts[1]) else { return nil }
+            return (String(parts[0]), seconds)
+        }
+    }
+
+    static func scheduleIfRequested(log: SessionLog) {
+        let presses = requested()
+        guard !presses.isEmpty else { return }
+        log.record("qa_show_me_scheduled", ["count": presses.count])
+        for (number, press) in presses.enumerated() {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(press.seconds * 1_000_000_000))
+                guard let session = current else {
+                    log.record("qa_show_me_skipped", ["n": number, "action": press.action, "reason": "no_page_open"])
+                    return
+                }
+                switch press.action {
+                case "show": session.showMeHow()
+                case "next": session.showMeNext(source: "qa")
+                case "check": session.checkMyWork()
+                case "clear": session.clearTutorInk(why: "qa")
+                case "like": session.tryOneLikeIt()
+                case "correct":
+                    guard !session.marks.isEmpty else {
+                        log.record("qa_show_me_skipped", ["n": number, "action": press.action, "reason": "no_circle_on_the_page"])
+                        return
+                    }
+                    session.showMeHow()
+                default:
+                    log.record("qa_show_me_skipped", ["n": number, "action": press.action, "reason": "unknown_action"])
+                    return
+                }
+                log.record("qa_show_me_pressed", ["n": number, "action": press.action, "problem_id": session.problem.id])
+            }
+        }
+    }
+}
 #endif

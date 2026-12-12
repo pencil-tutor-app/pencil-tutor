@@ -2,20 +2,31 @@ name: ios
 
 # Builds the iPad app for iPadOS 26, runs the unit tests and the UI tests on an iPad simulator, and saves the
 # UI test screenshots as PNG files in the "ios-screenshots" artifact. Nothing here runs on a laptop.
+# A last step builds Release, runs one lesson UI test on it and checks that its session log holds no words.
+# One step also builds an unsigned iphoneos Debug app and uploads it as the "PencilTutor-iphoneos-Debug-unsigned" artifact: the Mac only
+# re-signs and installs it (docs/how-to-run.md), so no iPad build is compiled on the laptop.
 #
-# Runner: Blacksmith's 6 vCPU Apple M4 macOS 26 machine (blacksmith-6vcpu-macos-26), which follows GitHub's
-# macos-26 image: Xcode 26.6 (SDK iOS 26.5) and iPad simulators on iOS 26.2, 26.4 and 26.5.
-# Blacksmith is cheaper per run than GitHub's macos-26 and has a free monthly allowance (2026-11-16).
-# Sources: https://docs.blacksmith.sh/blacksmith-runners/overview
-#          https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md
-# Fallback: if Blacksmith is unavailable, set runs-on back to macos-26.
+# Runner: GitHub's macos-26 image: Xcode 26.6 (SDK iOS 26.5) and iPad simulators on iOS 26.2, 26.4 and 26.5.
+# The repo is public since 2026-11-28, and GitHub-hosted runners (macOS included) are free and unmetered for public
+# repositories, so this no longer spends Blacksmith's free Mac minutes (one Mac minute counted as 20 of the 3,000).
+# Slower than Blacksmith's M4 machine (blacksmith-6vcpu-macos-26, same image); switch back only if speed matters more than cost.
+# Source: https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md
 # Xcode 27 is only a public preview on the runner image, so 26.6 is pinned.
 
-# Manual only, to stay inside the free Mac minutes (about 150 a month on Blacksmith). Run it once when a
-# branch is ready to merge, not on every push:  gh workflow run ios.yml --ref <branch>
-# Merge to main only after a green run on that exact commit, so main needs no second run.
+# Runs on pull requests that touch the iPad app (free now), and by hand:  gh workflow run ios.yml --ref <branch>
+# A server-only change never starts it. Merge to main only after a green run on that exact commit.
 on:
   workflow_dispatch:
+    inputs:
+      release_log_check:
+        description: "Also build Release, run the lesson UI test on it and check its session log holds no words (one more compile)"
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - "ios/**"
+      - "shared/**"
+      - ".github/workflows/ios.yml"
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -23,7 +34,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -75,9 +86,43 @@ jobs:
           echo "build ok"
           grep -E "bundle_problems:" ios/artifacts/logs/build.log || echo "note: bundle_problems output not found in log"
 
+      # Compile on CI, sign on the Mac (docs/show-me-plan.md, decision 1). An unsigned device (iphoneos) Debug app, zipped with ditto so the
+      # executable bits survive the artifact upload. ENABLE_DEBUG_DYLIB=NO keeps the code in the one main executable (no
+      # PencilTutor.debug.dylib or __preview.dylib beside it), so re-signing is a single codesign of the bundle. Same derived data folder as
+      # the simulator build, so the Swift packages are reused. SERVER_URL is the production address from Secrets.example.xcconfig (public).
+      - name: Unsigned device build (iphoneos, Debug)
+        run: |
+          if ! xcodebuild build \
+              -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
+              -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath ios/build \
+              ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO > ios/artifacts/logs/device-build.log 2>&1; then
+            echo "DEVICE BUILD FAILED. Errors:"
+            grep -E "error:|\*\* BUILD" ios/artifacts/logs/device-build.log | head -n 60 || true
+            echo "--- last 80 lines ---"
+            tail -n 80 ios/artifacts/logs/device-build.log
+            exit 1
+          fi
+          APP=ios/build/Build/Products/Debug-iphoneos/PencilTutor.app
+          test -d "$APP"
+          mkdir -p ios/artifacts/device
+          ditto -c -k --keepParent "$APP" ios/artifacts/device/PencilTutor-iphoneos-Debug-unsigned.zip
+          ls -l ios/artifacts/device
+          codesign -dv "$APP" 2>&1 | head -n 3 || true
+          echo "device build ok: $(du -sh "$APP" | cut -f1)"
+
+      - name: Upload the unsigned device build
+        uses: actions/upload-artifact@v4
+        with:
+          name: PencilTutor-iphoneos-Debug-unsigned
+          path: ios/artifacts/device
+          if-no-files-found: error
+
       # -collect-test-diagnostics never: on a failure xcodebuild otherwise spends ~10 minutes trying to pull a
       # sysdiagnose from the simulator and then times out (run 43849954749). The xcresult and logs still upload.
+      # TEST_RUNNER_TUTOR_INK_GALLERY_DIR: the gallery test (TutorInkGalleryTests) writes the tutor's ink for every construct as PNG files here.
       - name: Unit tests
+        env:
+          TEST_RUNNER_TUTOR_INK_GALLERY_DIR: ${{ github.workspace }}/ios/artifacts/ink-gallery
         run: |
           if ! xcodebuild test-without-building \
               -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
@@ -133,6 +178,44 @@ jobs:
             echo "no session log found in the simulator container ($APP_DATA)"
           fi
 
+      # Release keeps TutorSession.logsWords false: the session log holds counts and labels, never the concept, the lesson or a
+      # question. The Debug runs above write words on purpose, so they cannot prove that. This step builds the Release
+      # configuration for the simulator, runs one lesson UI test on it (type a concept, read the lesson, ask a follow-up) and one
+      # Show me how UI test (the steps, then Try one like it), and checks the logs they wrote with ios/Scripts/check_release_log.py. ENABLE_TESTABILITY=YES only so the unit-test target in the
+      # scheme still compiles (`@testable import`); the app is still the Release configuration (no DEBUG, optimised). The app is
+      # uninstalled first so the Debug logs in the simulator's container are gone. Device signing is a separate issue.
+      - name: Release build, lesson and Show me how UI tests, and a check of their session logs
+        if: ${{ github.event_name == 'pull_request' || inputs.release_log_check }}
+        run: |
+          mkdir -p ios/artifacts/release-logs
+          xcrun simctl uninstall "$UDID" com.edwardtran.penciltutor || true
+          if ! xcodebuild test \
+              -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+              -destination "id=$UDID" -derivedDataPath ios/build-release \
+              -only-testing:PencilTutorUITests/LessonUITests/testAFollowUpIsAddedToThePanel \
+              -only-testing:PencilTutorUITests/ShowMeUITests/testShowMeHowThenTryOneLikeItSwapsThePageToAPracticeProblemThatTakesInkAndGetsALook \
+              -resultBundlePath ios/results/release-ui.xcresult \
+              -collect-test-diagnostics never \
+              ENABLE_TESTABILITY=YES CODE_SIGNING_ALLOWED=NO > ios/artifacts/logs/release-ui-tests.log 2>&1; then
+            echo "RELEASE UI TEST FAILED. Failures:"
+            grep -E "error:|failed|Test Case .* failed" ios/artifacts/logs/release-ui-tests.log | head -n 60 || true
+            echo "--- last 60 lines ---"
+            tail -n 60 ios/artifacts/logs/release-ui-tests.log
+            exit 1
+          fi
+          grep -E "Executed [0-9]+ tests" ios/artifacts/logs/release-ui-tests.log | tail -n 1
+          APP_DATA=$(xcrun simctl get_app_container "$UDID" com.edwardtran.penciltutor data)
+          cp "$APP_DATA"/Documents/session-*.jsonl ios/artifacts/release-logs/
+          python3 ios/Scripts/check_release_log.py ios/artifacts/release-logs
+
+      - name: Upload the tutor's ink gallery
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tutor-ink-gallery
+          path: ios/artifacts/ink-gallery
+          if-no-files-found: warn
+
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -150,4 +233,5 @@ jobs:
             ios/results
             ios/artifacts/logs
             ios/artifacts/session-logs
+            ios/artifacts/release-logs
           if-no-files-found: warn

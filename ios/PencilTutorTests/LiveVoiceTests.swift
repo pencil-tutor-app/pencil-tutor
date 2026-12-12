@@ -258,6 +258,64 @@ final class LiveVoiceTests: XCTestCase {
         await voice.close(reason: "test_done")
     }
 
+    // MARK: - Taking a hint back ("Not a mistake")
+
+    func testAHintStillHeldBehindAPageReportIsDroppedAndNeverSpoken() async {
+        let transport = FakeLiveTransport()
+        let voice = makeVoice(transport)
+        await connected(voice)
+        voice.onDelegation = { _ in }
+        transport.deliver(#"{"type":"session.delegation.created","delegation":{"id":"item_7","type":"delegation","target":"client"}}"#)
+        XCTAssertTrue(voice.say("Take another look at line two.", purpose: "hint"))
+
+        XCTAssertEqual(voice.retractHint(reason: "disputed"), ["held_dropped"])
+
+        voice.answerDelegation(id: "item_7", text: "Line one is written.")
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        let spoken = transport.sent(ofType: "session.commentary.append").compactMap { $0["content"] as? String }
+        XCTAssertEqual(spoken, ["Line one is written."], "only the page report; the dismissed hint is gone for good")
+        XCTAssertTrue(logTypes().contains("live_hint_dropped"))
+        await voice.close(reason: "test_done")
+    }
+
+    func testAHintAlreadySentCannotBeRecalledAndTheCallerIsToldWhichCaseItWas() async {
+        let transport = FakeLiveTransport()
+        let voice = makeVoice(transport)
+        await connected(voice)
+        XCTAssertTrue(voice.say("Check the sign.", purpose: "hint"))
+
+        XCTAssertEqual(voice.retractHint(reason: "disputed"), ["sent_already_said_context_only"], "no tutor speech since: it was already said")
+        XCTAssertTrue(logTypes().contains("live_hint_retract_after_send"))
+        XCTAssertEqual(voice.retractHint(reason: "disputed"), [], "taken back once")
+
+        XCTAssertTrue(voice.say("Check the sign again.", purpose: "hint"))
+        transport.deliver(#"{"type":"session.output_transcript.delta","delta":"Take another"}"#)
+        XCTAssertEqual(voice.retractHint(reason: "disputed"), ["sent_while_speaking_context_only"], "the tutor is mid-sentence")
+        await voice.close(reason: "test_done")
+    }
+
+    func testOnlyAHintIsTakenBackNotOtherSpeech() async {
+        let transport = FakeLiveTransport()
+        let voice = makeVoice(transport)
+        await connected(voice)
+        XCTAssertTrue(voice.say("Looks good so far.", purpose: "check_ok"))
+        XCTAssertEqual(voice.retractHint(reason: "disputed"), [])
+        await voice.close(reason: "test_done")
+    }
+
+    func testTheLiveSessionRequestCarriesTheTypedProblemOnlyWhenThereIsOne() async {
+        for text in [nil, "7x - 4 = 3x + 16"] as [String?] {
+            let transport = FakeLiveTransport()
+            var request: LiveSessionRequest?
+            let voice = LiveVoice(problemID: text == nil ? "u3-01" : "own:bc-math-9-unit-3", problemText: text, appSessionID: "app-1",
+                                  transport: transport, createSession: { req in request = req; return Self.answer },
+                                  ensureMicrophone: { true }, log: log)
+            _ = await voice.connect(greet: false)
+            XCTAssertEqual(request?.problemText, text)
+            await voice.close(reason: "test_done")
+        }
+    }
+
     func testSayReportsFalseWhenThereIsNoLiveSessionSoTheCallerSpeaksTheOldWay() async {
         let transport = FakeLiveTransport()
         let voice = makeVoice(transport)
@@ -362,12 +420,14 @@ final class LiveVoiceTests: XCTestCase {
     func testActivityKeepsTheSessionFromGoingIdle() async {
         let transport = FakeLiveTransport()
         var config = LiveVoice.Config()
-        config.idleLimit = 0.4
+        // A 1.5 s limit with activity every 0.1 s for 4 s: longer than the limit, so only the resets keep it open, and a 15x margin
+        // per gap so a busy CI runner's late wake-up cannot fake an idle (0.4 s limit flaked on GitHub's macos-26, run 46060115753).
+        config.idleLimit = 1.5
         let voice = makeVoice(transport, config: config)
         await connected(voice)
         var ended: String?
         voice.onEnded = { ended = $0 }
-        for _ in 0..<12 {
+        for _ in 0..<40 {
             try? await Task.sleep(nanoseconds: 100_000_000)
             voice.noteActivity()
         }

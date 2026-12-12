@@ -1,25 +1,16 @@
 import { z } from "zod";
 import { SCRIPTED_ANSWER, SCRIPTED_TRANSCRIPT } from "./decision.js";
-import {
-  addCounted,
-  addReserve,
-  countText,
-  FREE_MAX_AUDIO_BYTES,
-  maxOutputTokensOf,
-  notCalled,
-  sttActualMicros,
-  sttReserve,
-  textReserve,
-  type Counted,
-} from "./free-config.js";
-import { countModelResult, paidCall, refuse } from "./free-spend.js";
+import { addCounted, addReserve, FREE_MAX_AUDIO_BYTES, maxOutputTokensOf, notCalled, sttReserve, textReserve } from "./free-config.js";
+import { countModelResult, countTranscription, paidCall, refuse } from "./free-spend.js";
 import { configForLevel, defaultDeps, gate, issueReason, meterActivity, type Deps } from "./gate.js";
 import { RequestCtx, readJson } from "./http.js";
 import { checkImage } from "./image.js";
 import { runAskModel, runTranscription } from "./models.js";
-import { buildAskPrompt } from "./policy.js";
-import { findProblem, levelOf, tierOf } from "./problems.js";
+import { buildAskPrompt, MAX_TURNS, tutorWroteFields, TurnSchema, TutorWroteSchema } from "./policy.js";
+import { levelOf, problemFields } from "./problems.js";
 import { afterQuestion } from "./record/runtime.js";
+import { guardSpokenAnswer } from "./spoken.js";
+import { resolveRequestProblem } from "./teach-ref.js";
 import { usageFields } from "./usage.js";
 
 export const MAX_AUDIO_BYTES = 2_500_000;
@@ -29,6 +20,16 @@ const NO_ANSWER_TEXT = "I couldn't come up with an answer. Please ask again.";
 const AskRequestSchema = z.object({
   session_id: z.string().max(100).optional(),
   problem_id: z.string().max(40),
+  // The typed statement of an own problem ("own:<course>"); required then, ignored for a bank id (problems.ts resolveProblem).
+  problem_text: z.string().optional(),
+  // The sealed reference of a teach practice problem (lib/seal.ts); with it the problem has its checked solution and answer.
+  problem_ref: z.string().max(6000).optional(),
+  // Whether the student has finished a line of their own work on a practice problem. Missing counts as false.
+  attempted: z.boolean().optional(),
+  // The conversation so far (at most 8 turns), so a spoken question can follow the one before it.
+  recent: z.array(TurnSchema).max(MAX_TURNS).default([]),
+  // Every tutor line currently written on the page in the tutor's own ink (numbered stably); see consult.ts.
+  tutor_wrote: TutorWroteSchema.optional(),
   drawing_revision: z.number().int().nonnegative().optional(),
   audio_base64: z.string().min(1),
   image_png_base64: z.string().min(1),
@@ -54,7 +55,9 @@ export async function handleAsk(request: Request, deps: Deps = defaultDeps()): P
     ctx.note({ image_bytes: image.bytes });
     return ctx.fail(422, "invalid_image", image.reason, `invalid_image:${image.reason}`);
   }
-  ctx.note({ image_bytes: image.image.bytes });
+  ctx.note({ image_bytes: image.image.bytes, recent_turns: req.recent.length });
+  const tutorWrote = req.tutor_wrote ?? [];
+  if (req.tutor_wrote) ctx.note(tutorWroteFields(tutorWrote));
 
   const audio = Buffer.from(req.audio_base64, "base64");
   ctx.note({ audio_bytes: audio.length });
@@ -67,9 +70,10 @@ export async function handleAsk(request: Request, deps: Deps = defaultDeps()): P
     return ctx.fail(422, "invalid_audio", "audio_over_300_KB_for_free_code", "invalid_audio:audio_over_300_KB_for_free_code");
   }
 
-  const problem = findProblem(req.problem_id);
-  if (!problem) return ctx.fail(422, "unknown_problem", "problem_id is not in the bank", "unknown_problem");
-  ctx.note({ course: problem.course ?? "none", tier: tierOf(problem) });
+  const resolved = resolveRequestProblem(ctx, deps.env, deps.now?.() ?? new Date(), req);
+  if (!resolved.ok) return ctx.fail(resolved.status, resolved.error, resolved.reason, resolved.error);
+  const problem = resolved.problem;
+  ctx.note(problemFields(problem));
 
   // A valid question is student activity.
   await meterActivity(ctx, opened, "question");
@@ -118,7 +122,7 @@ export async function handleAsk(request: Request, deps: Deps = defaultDeps()): P
       const answered = await runAskModel({
         model: deps.models.language(askCfg, picked.key),
         cfg: askCfg,
-        promptText: buildAskPrompt({ problem, transcript: heard.text }),
+        promptText: buildAskPrompt({ problem, transcript: heard.text, recent: req.recent, attempted: req.attempted, tutorWrote }),
         image: image.image,
         maxOutputTokens: free ? cap : undefined,
       });
@@ -126,13 +130,7 @@ export async function handleAsk(request: Request, deps: Deps = defaultDeps()): P
     },
     count: ({ heard, answered }) => {
       const p = parts()!;
-      if (heard.kind === "failed") return countText(undefined, `stt_${heard.label}`, p.stt);
-      const seconds = heard.durationSeconds;
-      const speech: Counted =
-        seconds === null
-          ? { micros: p.stt.perAttempt, basis: "reserve_kept_no_usage", detail: "stt_no_duration" }
-          : { micros: sttActualMicros(sttCfg.model, seconds) ?? p.stt.perAttempt, basis: "estimated" };
-      return addCounted(speech, answered ? countModelResult(answered, p.text) : notCalled);
+      return addCounted(countTranscription(heard, sttCfg.model, p.stt), answered ? countModelResult(answered, p.text) : notCalled);
     },
   });
   if (!paid.ok) return refuse(ctx, paid.refusal);
@@ -142,5 +140,15 @@ export async function handleAsk(request: Request, deps: Deps = defaultDeps()): P
   if (answered.kind === "failed") return ctx.fail(answered.status, answered.error, answered.label, `${answered.error}:${answered.label}`);
   ctx.note(usageFields(answered.usage));
   if (!answered.text) return done(heard.text, NO_ANSWER_TEXT, askCfg.model, "empty_answer");
+  // The tutor wrote its work on the page, so the answer is already visible there: nothing to guard (logged, so a skipped guard is never silent).
+  if (tutorWrote.length > 0) {
+    ctx.note({ answer_guard: "skipped_tutor_wrote" });
+    return done(heard.text, answered.text, askCfg.model, "answered");
+  }
+  const guarded = guardSpokenAnswer(problem, answered.text);
+  if (guarded.withheld) {
+    ctx.note({ answer_withheld: true });
+    return done(heard.text, guarded.text, askCfg.model, "answer_withheld");
+  }
   return done(heard.text, answered.text, askCfg.model, "answered");
 }

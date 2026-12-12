@@ -1,6 +1,6 @@
 import type { Env } from "./config.js";
 import { DatabaseError } from "./db.js";
-import { ceilingOf, countText, microsToUsd, type Counted, type Reserve } from "./free-config.js";
+import { ceilingOf, countText, microsToUsd, sttActualMicros, type Counted, type Reserve } from "./free-config.js";
 import { timedDb, type GateOpen } from "./gate.js";
 import type { RequestCtx } from "./http.js";
 import { logLine } from "./log.js";
@@ -39,6 +39,15 @@ const dbLabel = (err: unknown): string => (err instanceof DatabaseError ? err.la
 // without usage keeps one attempt's bound. Works for the watch, ask, consult and reword results alike.
 export const countModelResult = (result: { kind: string; usage?: UsageReport; label?: string }, reserve: Reserve): Counted =>
   result.kind === "failed" ? countText(undefined, result.label ?? "failed", reserve) : countText(result.usage, null, reserve);
+
+// What a speech-to-text call is counted at: a failure keeps the whole reserve, a reply with the recording's length is counted at that length,
+// a reply without it keeps one attempt's bound. Shared by /api/ask and the spoken follow-up of /api/teach.
+export const countTranscription = (heard: { kind: string; label?: string; durationSeconds?: number | null }, model: string, reserve: Reserve): Counted => {
+  if (heard.kind === "failed") return countText(undefined, `stt_${heard.label ?? "failed"}`, reserve);
+  const seconds = heard.durationSeconds ?? null;
+  if (seconds === null) return { micros: reserve.perAttempt, basis: "reserve_kept_no_usage", detail: "stt_no_duration" };
+  return { micros: sttActualMicros(model, seconds) ?? reserve.perAttempt, basis: "estimated" };
+};
 
 export async function paidCall<T>(ctx: RequestCtx, env: Env, opened: GateOpen, call: PaidCall<T>): Promise<PaidResult<T>> {
   if (opened.student.origin !== "free") return { ok: true, value: await call.run() };

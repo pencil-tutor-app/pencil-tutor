@@ -1,6 +1,34 @@
 import SwiftUI
 
-/// The problem screen: the page fills the whole screen, edge to edge, and everything else floats over it on see-through
+/// The problem screen. It holds the problem on the page and swaps it when Show me how's "Try one like it" has a checked practice
+/// problem ready: the page is then a new page (a new `ProblemPage`, so a new session, canvas and voice), like any practice page. A
+/// swapped page has no lesson: the lesson's follow-ups guard the lesson's own practice problem, not this one.
+struct ProblemScreen: View {
+    @State private var problem: Problem
+    @State private var lesson: LessonSession?
+    private let env: AppEnvironment
+    private let courseTitle: String?
+    private let courseSlug: String?
+
+    init(problem: Problem, env: AppEnvironment, courseTitle: String? = nil, courseSlug: String? = nil, lesson: LessonSession? = nil) {
+        _problem = State(initialValue: problem)
+        _lesson = State(initialValue: lesson)
+        self.env = env
+        self.courseTitle = courseTitle
+        self.courseSlug = courseSlug
+    }
+
+    var body: some View {
+        ProblemPage(problem: problem, env: env, courseTitle: courseTitle, courseSlug: courseSlug, lesson: lesson, onSwap: { next in
+            env.log.record("problem_swapped", ["from": problem.id, "kind": next.kindLabel])
+            lesson = nil
+            problem = next
+        })
+        .id(problem)
+    }
+}
+
+/// The page fills the whole screen, edge to edge, and everything else floats over it on see-through
 /// material (2026-11-14): the Back button and the problem as a small card top-left (the card folds to a one-line pill), the
 /// actions as one slim pill top-right, and the tool rail docked on the left edge under the Back button. There is no navigation
 /// bar. Nothing floating is large or opaque, so it never hides ink for long: the card folds away, the caption goes when the
@@ -13,17 +41,23 @@ import SwiftUI
 /// wider than its capsule. When the row runs out of width it tries, in order, a shorter label, the pill under the card, and
 /// icon-only buttons (their words stay as the accessibility label). A label's width is held at its longest wording so a tap that
 /// swaps "Tap to ask" for "Listening..." moves nothing, and the busy spinner replaces the Check icon instead of adding width.
-struct ProblemScreen: View {
+private struct ProblemPage: View {
     @StateObject private var session: TutorSession
     @StateObject private var rail = ToolRailModel()
     @EnvironmentObject private var account: StudentAccount
     @Environment(\.dismiss) private var dismiss
     /// Shown small at the top of the problem card ("BC Math 5"). Nil shows no heading.
     private let courseTitle: String?
+    /// Set for a practice problem opened from "Learn something new": the lesson stays one tap away and shares its conversation.
+    private let lesson: LessonSession?
+    /// Show me how's Try one like it: the page becomes this problem.
+    private let onSwap: (Problem) -> Void
 
-    init(problem: Problem, env: AppEnvironment, courseTitle: String? = nil) {
+    init(problem: Problem, env: AppEnvironment, courseTitle: String?, courseSlug: String?, lesson: LessonSession?, onSwap: @escaping (Problem) -> Void) {
         self.courseTitle = courseTitle
-        _session = StateObject(wrappedValue: TutorSession(problem: problem, env: env))
+        self.lesson = lesson
+        self.onSwap = onSwap
+        _session = StateObject(wrappedValue: TutorSession(problem: problem, env: env, lesson: lesson, courseSlug: courseSlug))
     }
 
     var body: some View {
@@ -32,9 +66,15 @@ struct ProblemScreen: View {
             // Both ignore the safe area, so their frames are identical and a mark stays on its line.
             InkCanvas(session: session, rail: rail)
                 .ignoresSafeArea()
-            MarksOverlay(marks: session.marks, viewport: session.viewport)
+            // The tutor's own writing: a second canvas, no touches, that follows the page exactly (never inside the student's drawing).
+            TutorInkLayer(ink: session.tutorInk, viewport: session.viewport)
+                .ignoresSafeArea()
+            MarksLayer(session: session, ink: session.tutorInk)
                 .ignoresSafeArea()
             chrome
+            if let lesson {
+                LessonSidePanel(lesson: lesson)
+            }
             // The rail keeps to the safe area and sits right under the Back button, left of the problem card.
             ToolRailView(model: rail)
                 .padding(.leading, ChromeMetrics.edge)
@@ -44,7 +84,13 @@ struct ProblemScreen: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
-        .onAppear { session.begin() }
+        .onAppear {
+            session.showMe.onPractice = onSwap
+            #if DEBUG
+            QAShowMe.current = session
+            #endif
+            session.begin()
+        }
         .onDisappear { session.stop() }
     }
 
@@ -78,6 +124,9 @@ struct ProblemScreen: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .padding(.leading, ChromeMetrics.railGutter)
             }
+            if session.practiceExpired, let lesson {
+                expiredBanner(lesson)
+            }
             if let message = session.statusMessage {
                 HStack {
                     Spacer(minLength: 0)
@@ -109,6 +158,35 @@ struct ProblemScreen: View {
             }
             actionPill(density).frame(maxWidth: .infinity, alignment: .trailing)
         }
+    }
+
+    /// The practice problem's reference timed out: say so and offer a new one. Back goes to the lesson, which makes it.
+    private func expiredBanner(_ lesson: LessonSession) -> some View {
+        HStack(spacing: 12) {
+            Text("This practice problem has timed out.")
+                .font(.system(size: 15))
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                lesson.newPractice(reason: "expired")
+                dismiss()
+            } label: {
+                Text("New practice problem")
+                    .font(.body.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: ChromeMetrics.hit)
+                    .background(Capsule().fill(Color.accentColor))
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("newPracticeButton")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.leading, ChromeMetrics.railGutter)
+        .accessibilityIdentifier("practiceExpiredBanner")
     }
 
     private func caption(_ message: String) -> some View {
@@ -171,9 +249,32 @@ struct ProblemScreen: View {
 
             voiceControl
 
+            Button {
+                session.showMeHow()
+            } label: {
+                PillLabel(full: "Show me how", short: "Show me", symbol: "lightbulb", fill: Color.orange.opacity(0.22), foreground: .primary)
+            }
+            .buttonStyle(.plain)
+            .disabled(account.isBlocked)
+            .accessibilityIdentifier("showMeHowButton")
+
+            ShowMeFollowUps(showMe: session.showMe, ink: session.tutorInk, onNext: { session.showMeNext(source: "button") },
+                            onLikeIt: { session.tryOneLikeIt() })
+
+            if let lesson {
+                Button {
+                    lesson.openPanel()
+                } label: {
+                    PillLabel(full: "Lesson", short: "Lesson", symbol: "book", fill: Color.gray.opacity(0.18), foreground: .primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lessonButton")
+            }
+
             iconButton("Clear marks", symbol: "xmark.circle", id: "clearMarksButton", disabled: session.marks.isEmpty) {
                 session.clearMarks()
             }
+            TutorInkClearButton(ink: session.tutorInk) { session.clearTutorInk() }
             iconButton("Erase page", symbol: "trash", id: "erasePageButton", role: .destructive) {
                 session.erasePage()
             }
@@ -276,6 +377,87 @@ struct ProblemScreen: View {
         .buttonStyle(.plain)
         .disabled(off)
         .accessibilityIdentifier("tapToTalkButton")
+    }
+}
+
+/// Next and Try one like it, in the action pill, while the tutor is writing a worked solution on the page: Next when lines are still to
+/// come (it waits while one is being written), Try one like it once every line is down. Nothing at all otherwise. Its own view because it
+/// follows `ShowMeSession` and the tutor's ink, which the page itself does not observe.
+private struct ShowMeFollowUps: View {
+    @ObservedObject var showMe: ShowMeSession
+    @ObservedObject var ink: TutorInkPage
+    let onNext: () -> Void
+    let onLikeIt: () -> Void
+
+    var body: some View {
+        if showMe.canWriteNext {
+            Button(action: onNext) {
+                PillLabel(full: "Next", short: "Next", symbol: "arrow.right.circle", fill: Color.green)
+            }
+            .buttonStyle(.plain)
+            .disabled(ink.isWriting)
+            .accessibilityIdentifier("showMeNextButton")
+        }
+        if showMe.isFinished {
+            Button(action: onLikeIt) {
+                PillLabel(full: showMe.next == .preparing ? "Getting one ready..." : "Try one like it", short: showMe.next == .preparing ? "Getting..." : "Like it",
+                          widestFull: "Getting one ready...", widestShort: "Getting...", spoken: "Try one like it", symbol: "pencil.tip",
+                          fill: Color.accentColor, busy: showMe.next == .preparing)
+            }
+            .buttonStyle(.plain)
+            .disabled(showMe.next == .preparing)
+            .accessibilityIdentifier("tryOneLikeItButton")
+        }
+    }
+}
+
+/// "Clear tutor ink": one button that takes everything the tutor wrote off the page. It is in the pill only while the tutor has ink on the
+/// page, so the pill is exactly as wide as before until then (a wider pill in portrait ran into the tool rail, caught by
+/// testFloatingChromeFitsInPortraitAndLandscape on CI run 46170354319).
+private struct TutorInkClearButton: View {
+    @ObservedObject var ink: TutorInkPage
+    let action: () -> Void
+
+    var body: some View {
+        if !ink.isEmpty {
+            Button(action: action) {
+                PillIconLabel(symbol: "pencil.slash", tint: .primary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Clear tutor ink")
+            .accessibilityIdentifier("clearTutorInkButton")
+        }
+    }
+}
+
+/// The tutor's red marks, kept off the tutor's own corrections: the callout card moves right of a correction's ink (an arrow and a replacement
+/// may sit just outside the circle), so it never covers what the tutor wrote. It watches the tutor's page so it moves when a correction starts.
+private struct MarksLayer: View {
+    @ObservedObject var session: TutorSession
+    @ObservedObject var ink: TutorInkPage
+
+    var body: some View {
+        MarksOverlay(marks: session.marks, viewport: session.viewport, keepClear: ink.correctionBoxes, onNotAMistake: { session.markNotAMistake($0) })
+    }
+}
+
+/// The lesson as a 360 pt panel on the right of the practice page, under the action pill. It stays until its close button is
+/// tapped, and only covers the part of the page it is drawn on.
+private struct LessonSidePanel: View {
+    @ObservedObject var lesson: LessonSession
+
+    var body: some View {
+        if lesson.panelOpen {
+            LessonPanel(lesson: lesson, onClose: { lesson.closePanel() }, bodySize: 17)
+                .frame(width: 360)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+                .padding(.top, ChromeMetrics.top + ChromeMetrics.hit + ChromeMetrics.gap)
+                .padding(.trailing, ChromeMetrics.edge)
+                .padding(.bottom, ChromeMetrics.edge)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .accessibilityIdentifier("lessonSidePanel")
+        }
     }
 }
 

@@ -7,13 +7,18 @@ import { RequestCtx, readJson } from "./http.js";
 import { checkImage } from "./image.js";
 import { runWatchModel } from "./models.js";
 import { buildWatchPrompt, HistoryEntrySchema, LineSchema, MAX_HISTORY, MAX_LINES } from "./policy.js";
-import { findProblem, levelOf, tierOf } from "./problems.js";
+import { levelOf, problemFields } from "./problems.js";
 import { afterLook } from "./record/runtime.js";
+import { resolveRequestProblem } from "./teach-ref.js";
 import { usageFields } from "./usage.js";
 
 const WatchRequestSchema = z.object({
   session_id: z.string().max(100).optional(),
   problem_id: z.string().max(40),
+  // The typed statement of an own problem ("own:<course>"); required then, ignored for a bank id (problems.ts resolveProblem).
+  problem_text: z.string().optional(),
+  // The sealed reference of a teach practice problem (lib/seal.ts); with it the look is judged against the checked solution.
+  problem_ref: z.string().max(6000).optional(),
   drawing_revision: z.number().int().nonnegative(),
   image_png_base64: z.string().min(1),
   image_width: z.number().optional(),
@@ -44,9 +49,10 @@ export async function handleWatch(request: Request, deps: Deps = defaultDeps()):
   }
   ctx.note({ image_bytes: image.image.bytes });
 
-  const problem = findProblem(req.problem_id);
-  if (!problem) return ctx.fail(422, "unknown_problem", "problem_id is not in the bank", "unknown_problem");
-  ctx.note({ course: problem.course ?? "none", tier: tierOf(problem) });
+  const resolved = resolveRequestProblem(ctx, deps.env, deps.now?.() ?? new Date(), req);
+  if (!resolved.ok) return ctx.fail(resolved.status, resolved.error, resolved.reason, resolved.error);
+  const problem = resolved.problem;
+  ctx.note(problemFields(problem));
 
   // A valid look is student activity: ink was drawn, and the tutor is looking at it. This keeps the meter running.
   await meterActivity(ctx, opened, "look");

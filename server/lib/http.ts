@@ -11,7 +11,7 @@ export class RequestCtx {
   allowance: Allowance | null = null;
 
   constructor(
-    readonly endpoint: "watch" | "ask" | "speak" | "health" | "live-session" | "consult" | "me" | "heartbeat" | "memory" | "privacy" | "free-code",
+    readonly endpoint: "watch" | "ask" | "speak" | "health" | "live-session" | "consult" | "teach" | "me" | "heartbeat" | "memory" | "privacy" | "free-code",
     readonly method: string,
   ) {
     this.fields = { request_id: this.id, endpoint, method };

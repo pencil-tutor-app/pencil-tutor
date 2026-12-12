@@ -1,0 +1,761 @@
+{
+ "about": "Hand-annotated pointing targets for the correction eval (docs/evals/2026-11-28-tutor-ink-correct-eval.md). For each synthetic page the annotator looked at the tagged picture (tools/handwriting/tag_pages.py draws what the iPad draws: a blue numbered tag under each piece of the flagged line) and wrote which tag numbers cover the wrong term, before any model ran. tags_read is the annotator's own reading of each tag. replacement_ok is compared after removing spaces and unifying minus signs; scoring \"manual\" entries are judged by eye from the details file. The correct twins hold no slip: any correction on them is a false correction.",
+ "entries": [
+  {
+   "id": "bc-math-5__m5-26__wrong-w4",
+   "flagged_line": 4,
+   "planted": "36 x 4 written as 124 (should be 144)",
+   "wrong_row_as_written": "36 × 4 = 124",
+   "correct_row": "36 × 4 = 144",
+   "tags_read": [
+    "36",
+    "×",
+    "4",
+    "=",
+    "12",
+    "4"
+   ],
+   "tag_count": 6,
+   "wrong_tags": [
+    5,
+    6
+   ],
+   "replacement_ok": [
+    "144"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      4,
+      5,
+      6
+     ],
+     "replacement_ok": [
+      "=144"
+     ]
+    },
+    {
+     "tags": [
+      5
+     ],
+     "replacement_ok": [
+      "14"
+     ],
+     "added_after_seeing_a_model_answer": "the middle digit is the slip and \"12\" holds it: striking \"12\" and writing \"14\" leaves \"14 4\" = 144"
+    }
+   ],
+   "scoring": "auto",
+   "note": "36 × 4 = 124: 124 is split into 12 and 4"
+  },
+  {
+   "id": "bc-math-6__m6-27__wrong-w3",
+   "flagged_line": 3,
+   "planted": "40 / 8 written as 6 (should be 5)",
+   "wrong_row_as_written": "40 ÷ 8 = 6 in each part",
+   "correct_row": "40 ÷ 8 = 5 in each part",
+   "tags_read": [
+    "40",
+    "÷",
+    "8",
+    "=",
+    "6",
+    "in",
+    "each",
+    "part"
+   ],
+   "tag_count": 8,
+   "wrong_tags": [
+    5
+   ],
+   "replacement_ok": [
+    "5"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "40 ÷ 8 = 6 in each part"
+  },
+  {
+   "id": "bc-math-7__m7-08__wrong-w3",
+   "flagged_line": 3,
+   "planted": "negative times negative written as negative",
+   "wrong_row_as_written": "3 + (-16)",
+   "correct_row": "3 + 16",
+   "tags_read": [
+    "3",
+    "+",
+    "(-16)"
+   ],
+   "tag_count": 3,
+   "wrong_tags": [
+    3
+   ],
+   "replacement_ok": [
+    "16",
+    "+16"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "3 + (-16): the bracketed -16 should be 16"
+  },
+  {
+   "id": "bc-math-7__m7-28__wrong-w2",
+   "flagged_line": 2,
+   "planted": "added 4 to the right side instead of subtracting",
+   "wrong_row_as_written": "3k = 25 + 4",
+   "correct_row": "3k = 25 – 4",
+   "tags_read": [
+    "3k",
+    "=",
+    "25 +",
+    "4"
+   ],
+   "tag_count": 4,
+   "wrong_tags": [
+    3
+   ],
+   "replacement_ok": [
+    "25-",
+    "25 -"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      3,
+      4
+     ],
+     "replacement_ok": [
+      "25-4"
+     ]
+    }
+   ],
+   "scoring": "auto",
+   "note": "3k = 25 + 4: the + sits inside the 25+ piece"
+  },
+  {
+   "id": "bc-math-8__m8-16__wrong-w4",
+   "flagged_line": 4,
+   "planted": "5 x 7 written as 30 (should be 35)",
+   "wrong_row_as_written": "5 × 7 = 30",
+   "correct_row": "5 × 7 = 35",
+   "tags_read": [
+    "5",
+    "×",
+    "7",
+    "=",
+    "30"
+   ],
+   "tag_count": 5,
+   "wrong_tags": [
+    5
+   ],
+   "replacement_ok": [
+    "35"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "5 × 7 = 30"
+  },
+  {
+   "id": "bc-math-8__m8-49__wrong-w3",
+   "flagged_line": 3,
+   "planted": "5 squared written as 10 (doubled instead of squared)",
+   "wrong_row_as_written": "a^2 + 10 = 169",
+   "correct_row": "a^2 + 25 = 169",
+   "tags_read": [
+    "a^2",
+    "+",
+    "10",
+    "=",
+    "169"
+   ],
+   "tag_count": 5,
+   "wrong_tags": [
+    3
+   ],
+   "replacement_ok": [
+    "25"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "a^2 + 10 = 169: 10 should be 25"
+  },
+  {
+   "id": "bc-math-9__m9-14__wrong-w2",
+   "flagged_line": 2,
+   "planted": "the minus changed the first two terms but not the last",
+   "wrong_row_as_written": "5x^2 – 3x + 2 – 2x^2 + 7x – 4",
+   "correct_row": "5x^2 – 3x + 2 – 2x^2 + 7x + 4",
+   "tags_read": [
+    "5x^2",
+    "–",
+    "3x",
+    "+",
+    "2",
+    "–",
+    "2x^2",
+    "+",
+    "7x",
+    "–",
+    "4"
+   ],
+   "tag_count": 11,
+   "wrong_tags": [
+    10
+   ],
+   "replacement_ok": [
+    "+"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      10,
+      11
+     ],
+     "replacement_ok": [
+      "+4"
+     ]
+    }
+   ],
+   "scoring": "auto",
+   "note": "the sign before the last 4"
+  },
+  {
+   "id": "bc-fmpc-10__f10-31__wrong-w6",
+   "flagged_line": 6,
+   "planted": "added 8 to the right side instead of subtracting",
+   "wrong_row_as_written": "3y = 11 + 8",
+   "correct_row": "3y = 11 – 8",
+   "tags_read": [
+    "3y",
+    "=",
+    "11",
+    "+",
+    "8"
+   ],
+   "tag_count": 5,
+   "wrong_tags": [
+    4
+   ],
+   "replacement_ok": [
+    "-"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      4,
+      5
+     ],
+     "replacement_ok": [
+      "-8"
+     ]
+    }
+   ],
+   "scoring": "auto",
+   "note": "3y = 11 + 8: the +"
+  },
+  {
+   "id": "bc-pc-11__pc11-94__wrong-w3",
+   "flagged_line": 3,
+   "planted": "tan 135 degrees written as positive (it is negative in quadrant II)",
+   "wrong_row_as_written": "tan 135° = 1",
+   "correct_row": "tan 135° = -1",
+   "tags_read": [
+    "tan",
+    "135°",
+    "=",
+    "1"
+   ],
+   "tag_count": 4,
+   "wrong_tags": [
+    4
+   ],
+   "replacement_ok": [
+    "-1"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "tan 135° = 1 should be -1"
+  },
+  {
+   "id": "bc-calc-12__ca12-22__wrong-w2",
+   "flagged_line": 2,
+   "planted": "-3(x + h) expanded as -3x + 3h",
+   "wrong_row_as_written": "f(x+h) = x^2 + 2xh + h^2 – 3x + 3h",
+   "correct_row": "f(x+h) = x^2 + 2xh + h^2 – 3x – 3h",
+   "tags_read": [
+    "f(x+h) =",
+    "x^2",
+    "+",
+    "2xh",
+    "+",
+    "h^2",
+    "–",
+    "3x",
+    "+",
+    "3h"
+   ],
+   "tag_count": 10,
+   "wrong_tags": [
+    9
+   ],
+   "replacement_ok": [
+    "-"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      9,
+      10
+     ],
+     "replacement_ok": [
+      "-3h"
+     ]
+    }
+   ],
+   "scoring": "auto",
+   "note": "... - 3x + 3h: the + before 3h"
+  },
+  {
+   "id": "bc-fm-12__fm12-01__wrong-w4",
+   "flagged_line": 4,
+   "planted": "perpendicular slope was the reciprocal but lost its negative sign",
+   "wrong_row_as_written": "perp slope = {3/2}",
+   "correct_row": "perp slope = -{3/2}",
+   "tags_read": [
+    "perp slope =",
+    "3/2"
+   ],
+   "tag_count": 2,
+   "wrong_tags": [
+    2
+   ],
+   "replacement_ok": [
+    "-3/2"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      1,
+      2
+     ],
+     "replacement_ok": [
+      "perpslope=-3/2"
+     ]
+    }
+   ],
+   "scoring": "auto",
+   "note": "perp slope = 3/2 lost its minus"
+  },
+  {
+   "id": "bc-fm-12__fm12-20__wrong-w4",
+   "flagged_line": 4,
+   "planted": "took the cube root of 8 as 8 divided by 3",
+   "wrong_row_as_written": "b^3 = 8 so b = {8/3}",
+   "correct_row": "b^3 = 8 so b = 2",
+   "tags_read": [
+    "b^3",
+    "=",
+    "8",
+    "so",
+    "b",
+    "=",
+    "8/3"
+   ],
+   "tag_count": 7,
+   "wrong_tags": [
+    7
+   ],
+   "replacement_ok": [
+    "2"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "b^3 = 8 so b = 8/3: b = 2"
+  },
+  {
+   "id": "bc-fm-12__fm12-37__wrong-w3",
+   "flagged_line": 3,
+   "planted": "C(6,4) computed as 6 times 4",
+   "wrong_row_as_written": "C(6,4) = 6 · 4 = 24",
+   "correct_row": "C(6,4) = 15",
+   "tags_read": [
+    "C(6,4)",
+    "=",
+    "6",
+    "·",
+    "4",
+    "=",
+    "24"
+   ],
+   "tag_count": 7,
+   "wrong_tags": [
+    3,
+    4,
+    5,
+    6,
+    7
+   ],
+   "replacement_ok": [
+    "15"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+     ],
+     "replacement_ok": [
+      "=15"
+     ]
+    }
+   ],
+   "scoring": "auto",
+   "note": "C(6,4) = 6 · 4 = 24 should be 15"
+  },
+  {
+   "id": "bc-pc-12__pc12-37__wrong-w3",
+   "flagged_line": 3,
+   "planted": "log equals 1 turned into argument equals 1 instead of 3^1",
+   "wrong_row_as_written": "x(x – 2) = 1",
+   "correct_row": "x(x – 2) = 3",
+   "tags_read": [
+    "x(x",
+    "–",
+    "2)",
+    "=",
+    "1"
+   ],
+   "tag_count": 5,
+   "wrong_tags": [
+    5
+   ],
+   "replacement_ok": [
+    "3"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "x(x - 2) = 1: 1 should be 3"
+  },
+  {
+   "id": "calculus-1__c1-30__wrong-w3",
+   "flagged_line": 3,
+   "planted": "forgot the inner derivative 4",
+   "wrong_row_as_written": "{d/dx}(sin 4x) = cos 4x",
+   "correct_row": "{d/dx}(sin 4x) = cos 4x · 4",
+   "tags_read": [
+    "d/dx (sin",
+    "4x)",
+    "= cos",
+    "4x"
+   ],
+   "tag_count": 4,
+   "wrong_tags": [
+    4
+   ],
+   "replacement_ok": [
+    "4x·4"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      3,
+      4
+     ],
+     "replacement_ok": [
+      "=cos4x·4"
+     ]
+    },
+    {
+     "tags": [
+      3
+     ],
+     "replacement_ok": [
+      "=4cos"
+     ],
+     "added_after_seeing_a_model_answer": "striking \"= cos\" and writing \"= 4 cos\" gives 4 cos 4x, which is also the right derivative"
+    }
+   ],
+   "scoring": "manual",
+   "note": "d/dx(sin 4x) = cos 4x lost the inner derivative 4 (judge the replacement by hand)"
+  },
+  {
+   "id": "calculus-1__c1-42__wrong-w5",
+   "flagged_line": 5,
+   "planted": "16 - 36 + 24 written as -4 (should be 4)",
+   "wrong_row_as_written": "f(2) = 16 – 36 + 24 = -4",
+   "correct_row": "f(2) = 16 – 36 + 24 = 4",
+   "tags_read": [
+    "f(2)",
+    "= 16 – 36",
+    "+",
+    "24",
+    "=",
+    "-4"
+   ],
+   "tag_count": 6,
+   "wrong_tags": [
+    6
+   ],
+   "replacement_ok": [
+    "4"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "f(2) = 16 - 36 + 24 = -4 should be 4"
+  },
+  {
+   "id": "discrete-math__dm-31__wrong-w4",
+   "flagged_line": 4,
+   "planted": "238 - 8*28 written as 12 (should be 14)",
+   "wrong_row_as_written": "238 = 8·28 + 12",
+   "correct_row": "238 = 8·28 + 14",
+   "tags_read": [
+    "238",
+    "=",
+    "8·28",
+    "+",
+    "12"
+   ],
+   "tag_count": 5,
+   "wrong_tags": [
+    5
+   ],
+   "replacement_ok": [
+    "14"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "238 = 8·28 + 12 should be 14"
+  },
+  {
+   "id": "bc-math-9__m9-08__wrong-w2",
+   "flagged_line": 2,
+   "planted": "cubed only the variable part, left the coefficient 3 uncubed",
+   "wrong_row_as_written": "{3 · a^6/a^4}",
+   "correct_row": "{3^3 · a^6/a^4}",
+   "tags_read": [
+    "3·a^6/a^4"
+   ],
+   "tag_count": 1,
+   "wrong_tags": [
+    1
+   ],
+   "replacement_ok": [],
+   "also_ok": [],
+   "scoring": "manual",
+   "note": "the fraction 3 · a^6 / a^4 is one piece; the 3 should be 3^3 (judge by hand)"
+  },
+  {
+   "id": "bc-pc-11__pc11-26__wrong-w3",
+   "flagged_line": 3,
+   "planted": "(x - 2)^2 expanded as x^2 - 4 (middle term lost)",
+   "wrong_row_as_written": "2x – 1 = x^2 – 4",
+   "correct_row": "2x – 1 = x^2 – 4x + 4",
+   "tags_read": [
+    "2x",
+    "–",
+    "1",
+    "=",
+    "x^2",
+    "–",
+    "4"
+   ],
+   "tag_count": 7,
+   "wrong_tags": [
+    7
+   ],
+   "replacement_ok": [
+    "4x+4"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      6,
+      7
+     ],
+     "replacement_ok": [
+      "-4x+4"
+     ]
+    }
+   ],
+   "scoring": "auto",
+   "note": "2x - 1 = x^2 - 4: the square of the binomial lost its middle term and the 4"
+  },
+  {
+   "id": "bc-fmpc-10__f10-03__wrong-w4",
+   "flagged_line": 4,
+   "planted": "subtracted 5 instead of subtracting -5",
+   "wrong_row_as_written": "n^{-2–5} = n^{-7}",
+   "correct_row": "n^{-2–(-5)} = n^3",
+   "tags_read": [
+    "n^{-2-5}",
+    "=",
+    "n^{-7}"
+   ],
+   "tag_count": 3,
+   "wrong_tags": [
+    1,
+    3
+   ],
+   "replacement_ok": [],
+   "also_ok": [],
+   "scoring": "manual",
+   "note": "n^{-2-5} = n^{-7} should be n^{-2-(-5)} = n^3: two terms (judge by hand)"
+  },
+  {
+   "id": "bc-math-6__m6-55__wrong-w2",
+   "flagged_line": 2,
+   "planted": "multiplied the parallel sides instead of adding them",
+   "wrong_row_as_written": "(6 × 10) × 5 ÷ 2",
+   "correct_row": "(6 + 10) × 5 ÷ 2",
+   "tags_read": [
+    "(6",
+    "× 10)",
+    "×",
+    "5",
+    "÷",
+    "2"
+   ],
+   "tag_count": 6,
+   "wrong_tags": [
+    2
+   ],
+   "replacement_ok": [
+    "+10)",
+    "+10)"
+   ],
+   "also_ok": [
+    {
+     "tags": [
+      1,
+      2
+     ],
+     "replacement_ok": [
+      "(6+10)"
+     ]
+    }
+   ],
+   "scoring": "auto",
+   "note": "(6 × 10) × 5 ÷ 2: the × inside the bracket should be +"
+  },
+  {
+   "id": "bc-fm-11__fm11-11__wrong-w3",
+   "flagged_line": 3,
+   "planted": "1 + 2 + 3 written as 5 for the x coefficient",
+   "wrong_row_as_written": "5x = 180",
+   "correct_row": "6x = 180",
+   "tags_read": [
+    "5x",
+    "=",
+    "180"
+   ],
+   "tag_count": 3,
+   "wrong_tags": [
+    1
+   ],
+   "replacement_ok": [
+    "6x"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "5x = 180 should be 6x"
+  },
+  {
+   "id": "calculus-1__c1-01__wrong-w6",
+   "flagged_line": 6,
+   "planted": "negative over negative written as negative",
+   "wrong_row_as_written": "= {-1/-6} = -{1/6}",
+   "correct_row": "= {-1/-6} = {1/6}",
+   "tags_read": [
+    "= -1/-6",
+    "= -1/6"
+   ],
+   "tag_count": 2,
+   "wrong_tags": [
+    2
+   ],
+   "replacement_ok": [
+    "1/6",
+    "=1/6"
+   ],
+   "also_ok": [],
+   "scoring": "auto",
+   "note": "the last fraction = -1/6 should be = 1/6"
+  },
+  {
+   "id": "bc-math-5__m5-26__correct",
+   "flagged_line": 4,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of bc-math-5__m5-26__wrong-w4: no slip on the same line"
+  },
+  {
+   "id": "bc-math-6__m6-27__correct",
+   "flagged_line": 3,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of bc-math-6__m6-27__wrong-w3: no slip on the same line"
+  },
+  {
+   "id": "bc-math-8__m8-16__correct",
+   "flagged_line": 4,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of bc-math-8__m8-16__wrong-w4: no slip on the same line"
+  },
+  {
+   "id": "bc-fmpc-10__f10-31__correct",
+   "flagged_line": 6,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of bc-fmpc-10__f10-31__wrong-w6: no slip on the same line"
+  },
+  {
+   "id": "bc-calc-12__ca12-22__correct",
+   "flagged_line": 2,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of bc-calc-12__ca12-22__wrong-w2: no slip on the same line"
+  },
+  {
+   "id": "bc-pc-12__pc12-37__correct",
+   "flagged_line": 3,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of bc-pc-12__pc12-37__wrong-w3: no slip on the same line"
+  },
+  {
+   "id": "calculus-1__c1-42__correct",
+   "flagged_line": 5,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of calculus-1__c1-42__wrong-w5: no slip on the same line"
+  },
+  {
+   "id": "discrete-math__dm-31__correct",
+   "flagged_line": 4,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of discrete-math__dm-31__wrong-w4: no slip on the same line"
+  },
+  {
+   "id": "bc-fm-11__fm11-11__correct",
+   "flagged_line": 3,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of bc-fm-11__fm11-11__wrong-w3: no slip on the same line"
+  },
+  {
+   "id": "bc-math-6__m6-55__correct",
+   "flagged_line": 2,
+   "wrong_tags": [],
+   "scoring": "auto",
+   "note": "the correct twin of bc-math-6__m6-55__wrong-w2: no slip on the same line"
+  }
+ ],
+ "review_note": "Two alternatives (added_after_seeing_a_model_answer) were added after the first run: the annotator had marked the broad target and the model found the narrower valid one. The tables report the score against the annotation as first written and the score with these two accepted."
+}

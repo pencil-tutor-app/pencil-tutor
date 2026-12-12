@@ -44,6 +44,10 @@ struct WatchRequest: Codable, Equatable {
     /// Last 10 decisions only (plan amendment 5).
     var history: [HistoryWire]
     var clientTime: String
+    /// The typed statement, for the student's own problems only (`problem_id` is `own:<course>`). Left out of the JSON otherwise.
+    var problemText: String? = nil
+    /// The sealed reference of a teach-mode practice problem; left out otherwise.
+    var problemRef: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -54,6 +58,8 @@ struct WatchRequest: Codable, Equatable {
         case imageHeight = "image_height"
         case lines, history
         case clientTime = "client_time"
+        case problemText = "problem_text"
+        case problemRef = "problem_ref"
     }
 }
 
@@ -86,6 +92,14 @@ struct AskRequest: Codable, Equatable {
     var drawingRevision: Int
     var audioBase64: String
     var imagePngBase64: String
+    var problemText: String? = nil
+    /// Teach-mode practice problems only: the sealed reference, whether the student has a finished line of their own work on the
+    /// page (`AttemptRule`), and the last 8 turns of the lesson conversation. Each is left out otherwise.
+    var problemRef: String? = nil
+    var attempted: Bool? = nil
+    var recent: [ConsultTurnWire]? = nil
+    /// The tutor's own ink on the page as text, like `ConsultRequest.tutorWrote`.
+    var tutorWrote: [TutorWroteWire]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -93,6 +107,10 @@ struct AskRequest: Codable, Equatable {
         case drawingRevision = "drawing_revision"
         case audioBase64 = "audio_base64"
         case imagePngBase64 = "image_png_base64"
+        case problemText = "problem_text"
+        case problemRef = "problem_ref"
+        case attempted, recent
+        case tutorWrote = "tutor_wrote"
     }
 }
 
@@ -140,6 +158,17 @@ struct ConsultRequest: Codable, Equatable {
     var imagePngBase64: String
     var question: String
     var recent: [ConsultTurnWire]
+    /// Own problems only, like `WatchRequest.problemText`.
+    var problemText: String? = nil
+    /// Teach-mode practice problems only, like `AskRequest.problemRef` and `AskRequest.attempted`.
+    var problemRef: String? = nil
+    var attempted: Bool? = nil
+    /// True when this app can write the worked solution on the page: only then may the page reader answer `SHOW_ME` (an older app never
+    /// sends it, so it never gets an empty answer).
+    var showMeOk: Bool? = nil
+    /// Every line the tutor has written on the page in its own ink, numbered, so "your second line" means something. Left out when the
+    /// tutor has written nothing. Never part of a snapshot: the picture holds the student's ink only.
+    var tutorWrote: [TutorWroteWire]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -147,6 +176,11 @@ struct ConsultRequest: Codable, Equatable {
         case drawingRevision = "drawing_revision"
         case imagePngBase64 = "image_png_base64"
         case question, recent
+        case problemText = "problem_text"
+        case problemRef = "problem_ref"
+        case attempted
+        case showMeOk = "show_me_ok"
+        case tutorWrote = "tutor_wrote"
     }
 }
 
@@ -157,9 +191,15 @@ struct ConsultResponse: Codable, Equatable {
     var model: String?
     var latencyMs: Int?
     var allowance: Allowance? = nil
+    /// True when the student asked to be shown how (`answerText` is then empty). Missing means no.
+    var showMe: Bool? = nil
+    /// True when the student asked for the next step of what the tutor is writing (`answerText` is then empty). Missing means no.
+    var showMeNext: Bool? = nil
 
     private enum CodingKeys: String, CodingKey {
         case model, allowance
+        case showMe = "show_me"
+        case showMeNext = "show_me_next"
         case answerText = "answer_text"
         case drawingRevision = "drawing_revision"
         case requestId = "request_id"
@@ -172,11 +212,18 @@ struct LiveSessionRequest: Codable, Equatable {
     var sessionId: String
     var problemId: String
     var sdp: String
+    /// Own problems only, like `WatchRequest.problemText`.
+    var problemText: String? = nil
+    /// Teach-mode practice problems only. The voice never receives the solution; the reference tells the server this is a practice
+    /// problem, so the live instructions carry the no-answer rule.
+    var problemRef: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
         case problemId = "problem_id"
         case sdp
+        case problemText = "problem_text"
+        case problemRef = "problem_ref"
     }
 }
 
