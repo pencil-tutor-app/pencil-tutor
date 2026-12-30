@@ -69,3 +69,11 @@ xcrun devicectl device process launch --device <same device> com.edwardtran.penc
 4. First launch only: on the iPad, Settings > General > VPN & Device Management > your Apple ID > Trust.
 
 A free Apple ID signature lasts 7 days; rerun step 3 to renew it.
+
+## License
+
+You may read, use, change and share this code for any noncommercial purpose, under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). Commercial use is not allowed. For a commercial license, ask [Edward Tran](https://github.com/giaphutran12).
+
+Handwriting font data in `tools/handwriting/` comes from the Hershey fonts and keeps its own terms: [HERSHEY-LICENSE.txt](tools/handwriting/HERSHEY-LICENSE.txt).
+
+Required Notice: Copyright 2026 Edward Tran (https://github.com/pencil-tutor-app/pencil-tutor)
